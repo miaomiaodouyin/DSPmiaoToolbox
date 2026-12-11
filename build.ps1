@@ -1,4 +1,4 @@
-# 编译 DSPMiaoToolbox（四合一合并模组）。离线：Roslyn csc + 本机游戏程序集 + BepInEx 核心。
+﻿# 编译 DSPMiaoToolbox（四合一合并模组）。离线：Roslyn csc + 本机游戏程序集 + BepInEx 核心。
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File build.ps1 -Deploy      # 另部署到 r2modman 指定档案
 param(
