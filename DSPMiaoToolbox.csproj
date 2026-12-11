@@ -1,0 +1,125 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    DSPMiaoToolbox（妙妙工具箱）—— 四合一合并模组：
+      TropicBeltSpacing 1.7.0 + DSPBlueprintOffset 6.4.3 + HoverCoord 1.16.0 + DSPBPColliderSnap 2.2.0
+    四个 BepInPlugin 共存于一个 DLL（GUID / 快捷键 / 配置文件位置全部与原模组一致）。
+
+    编译需要游戏本体的托管程序集和 BepInEx 的 0Harmony.dll / BepInEx.dll。
+    推荐直接用仓库里的 build.ps1（Roslyn csc 直接引用游戏程序集，不需要联网、不需要目标包）。
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>DSPMiaoToolbox</AssemblyName>
+    <LangVersion>7.3</LangVersion>
+    <Version>2.9.1</Version>
+    <DebugType>none</DebugType>
+    <!-- 程序集版本由 <Version> 自动生成（AssemblyInfo.cs 已移除手工版本），UI 标题读程序集版本 → 永远与发布号同步 -->
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <AssemblyTitle>DSPMiaoToolbox</AssemblyTitle>
+    <Product>DSPMiaoToolbox</Product>
+    <Company>妙妙在路上</Company>
+    <Description>戴森球计划四合一整合（作者：妙妙在路上）：TropicBeltSpacing 1.7.0（回归线传送带间距，F9）+ DSPBlueprintOffset 6.4.3（蓝图坐标偏移/垂直叠加/线性变换，Alt+5）+ HoverCoord 1.16.0（悬停坐标显示，Ctrl+Shift+K）+ DSPBPColliderSnap 2.2.0（蓝图拖拽碰撞盒对齐，Ctrl+Shift+N）。合并版新增：无碰撞摆放（Alt+W，含摆放蓝图放行）、隐藏建筑模型（Alt+A）、星球指北针（Alt+N）、保持传送带高度（拉带按 Shift）、立即建造完成、建造师模式、传送带切割（Alt+X）、一键填埋矿脉、分拣器伸入（连接建筑时按住快捷键，整个爪子向建筑滑动0.27格，可调）、传送带定高（拉带时按住快捷键弹出高度输入框，回车应用，走原生 altitude 层机制）。</Description>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- 按需修改：游戏根目录 / BepInEx core 目录 -->
+    <GameDir Condition="'$(GameDir)' == ''">E:\SteamLibrary\steamapps\common\Dyson Sphere Program</GameDir>
+    <ManagedDir>$(GameDir)\DSPGAME_Data\Managed</ManagedDir>
+    <BepInExCore Condition="'$(BepInExCore)' == ''">$(GameDir)\BepInEx\core</BepInExCore>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="src\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(ManagedDir)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(ManagedDir)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(ManagedDir)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.IMGUIModule">
+      <HintPath>$(ManagedDir)\UnityEngine.IMGUIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(ManagedDir)\UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.InputModule">
+      <HintPath>$(ManagedDir)\UnityEngine.InputModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>$(ManagedDir)\UnityEngine.TextRenderingModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.PhysicsModule">
+      <HintPath>$(ManagedDir)\UnityEngine.PhysicsModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(ManagedDir)\UnityEngine.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UIModule">
+      <HintPath>$(ManagedDir)\UnityEngine.UIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BepInEx">
+      <HintPath>$(BepInExCore)\BepInEx.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(BepInExCore)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MonoMod.Utils">
+      <HintPath>$(BepInExCore)\MonoMod.Utils.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

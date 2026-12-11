@@ -1,0 +1,10 @@
+{
+  "name": "DSPMiaoToolbox",
+  "version_number": "4.3.0",
+  "website_url": "",
+  "license": "MIT",
+  "description": "妙妙工具箱（作者：妙妙在路上，抖音@妙妙在路上）。多功能工具箱，欢迎您来抖音给我点个关注！❤️❤️❤️ 默认快捷键【Alt+5】，小功能详见readme。 English: Miao Toolbox — small helpers for blueprint building. Default hotkey Alt+5. See readme.",
+  "dependencies": [
+    "xiaoye97-BepInEx-5.4.17"
+  ]
+}

@@ -1,0 +1,46 @@
+Third-Party Notices
+===================
+
+本模组的以下功能衍生自 soarqin 的 DSP_Mods 项目，特此声明并保留其版权声明：
+
+1. 秒建合批机制（InstantBuildFeature.cs）
+   衍生自 CheatEnabler 的 ImmediateBuildPatch（EndBatchBuilding 合批重放逻辑）。
+   https://github.com/soarqin/DSP_Mods
+
+2. 「初始化本行星 / 批量拆除」流程（UxPlanetWipe.cs、FilterWindow.cs 批量拆除步）
+   衍生自 UXAssist 的 PlanetFunctions.RecreatePlanet。
+
+DSP_Mods Copyright (c) 2022-2023 Soar Qin
+DSP_Mods is licensed under the MIT License (see below).
+
+---
+
+MIT License
+
+Copyright (c) 2022-2023 Soar Qin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+English summary: Parts of this mod (instant-build batching in InstantBuildFeature.cs;
+the "reset planet / filter demolish" flow in UxPlanetWipe.cs and FilterWindow.cs) are
+derived from soarqin's DSP_Mods (https://github.com/soarqin/DSP_Mods),
+Copyright (c) 2022-2023 Soar Qin, MIT License. This mod (DSPMiaoToolbox) itself is
+also MIT licensed; other features are original implementations.
