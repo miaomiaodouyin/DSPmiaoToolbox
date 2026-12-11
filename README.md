@@ -336,7 +336,7 @@
 
 **实际摆放效果**（整环收集农场，圈养环激光塔 + 整环收集建筑全景）：
 
-![自动黑雾农场实拍：整环收集建筑与圈养环](images/feature-26-ring-real.png)
+![自动黑雾农场实拍：整环收集建筑与圈养环](https://raw.githubusercontent.com/miaomiaodouyin/DSPMiaoToolbox/main/images/feature-26-ring-real.png)
 
 - **① 无收集（只摆防御环）**：脚下信标塔（自动配置为黑雾仇恨标记）+ 感应塔供电网 + 圈养环上的激光塔（含供电塔补位）；默认保留 6 个强袭者营地，只刷强袭者；
 - **② 配送器全物品收集**：防御环 + 配送器收集环，收走全部掉落物；
