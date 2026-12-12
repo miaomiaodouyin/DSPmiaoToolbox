@@ -545,17 +545,18 @@ namespace DSPBlueprintOffset
             return false;
         }
 
-        /// <summary>应力系统还差几级没有队列/在研覆盖（MaxLevel − 已完成 − 在研 − 已排队条数）。</summary>
+        /// <summary>应力系统还差几级没有被队列/在研覆盖。
+        /// 官方语义：curLevel = 下一个要研究的等级（1-based），不是已完成级数；
+        /// 队列第 i 条的等级 = curLevel + i，故剩余等级 = MaxLevel - curLevel + 1，
+        /// 再减去已在队列的条数（在研条目本身就在队列里，TechQueuedCount 已计入，无需另减）。
+        /// 满级完成（unlocked）时返回 0。</summary>
         private static int StressLevelsNeeded(GameHistoryData h)
         {
             TechProto stress = LDB.techs.Select(1523);
-            if (stress == null) return 0;
+            if (stress == null || h.TechUnlocked(1523)) return 0;
             TechState s = h.TechState(1523);
-            int need = stress.MaxLevel - s.curLevel; // 剩余等级
-            if (h.currentTech == 1523) need--;       // 正在研的这级
-            for (int i = 0; i < h.techQueueLength; i++)
-                if (h.techQueue[i] == 1523) need--;  // 队列里每条记录=一级
-            return need;
+            int need = stress.MaxLevel - s.curLevel + 1 - h.TechQueuedCount(1523);
+            return need > 0 ? need : 0;
         }
 
         /// <summary>应力系统 1 级入队后立即把剩余等级按顺序补进队列（排满容量为止；剩余由独占闸门兜底）。</summary>
@@ -589,8 +590,8 @@ namespace DSPBlueprintOffset
                 if (AutoResearchPolicy.IsDarkFogTech(t)) continue;
                 if (!AutoResearchPolicy.IsOfficialTech(t.ID)) continue;
                 if (h.TechUnlocked(t.ID)) continue; // 全部等级已完成（unlocked 仅在满级时为 true）
-                TechState s = h.TechState(t.ID);    // 缺键时游戏返回默认对象（curLevel=0, maxLevel=0）
-                if (s.maxLevel > 0 && s.curLevel >= s.maxLevel) continue; // 等级已满
+                // 注意：curLevel==maxLevel 且 !unlocked = 「只差最后一级」（官方语义 curLevel 是下一个要研的等级），
+                // 必须放行；能否入队完全交给下方官方 CanEnqueueTech（curLevel+queued ≤ maxLevel）把关。
                 _buf.Add(t);
             }
             if (_buf.Count == 0) return false;
@@ -603,7 +604,7 @@ namespace DSPBlueprintOffset
                 bool ok = h.TechQueuedCount(t.ID) > 0 || h.currentTech == t.ID;
                 TechState after = h.TechState(t.ID);
                 string lv = after.maxLevel > 0
-                    ? "Lv" + (after.curLevel + h.TechQueuedCount(t.ID)) + "/" + after.maxLevel
+                    ? "Lv" + (after.curLevel + h.TechQueuedCount(t.ID) - 1) + "/" + after.maxLevel // 刚入队这条的等级=curLevel+queued-1
                     : "无限";
                 string msg = "enqueue=" + t.ID + " (升级补位 " + lv + ")" + (ok ? " OK" : " FAIL");
                 BlueprintOffsetPlugin.LogToolbox("[自动研究队列] " + msg);
