@@ -114,6 +114,8 @@ namespace HoverCoord
 
         private static readonly StringBuilder builder = new StringBuilder(256);
         private static readonly Dictionary<int, string> nameCache = new Dictionary<int, string>(64);
+        /// <summary>4.2.72：上一次观测到的游戏语言 LCID（用于语言切换即清空缓存；int.MinValue = 尚未初始化）。</summary>
+        private static int _lastLangLcid = int.MinValue;
 
         private HoverCoordRenderer renderer;
 
@@ -164,9 +166,26 @@ namespace HoverCoord
         /// <summary>UguiHost 共享字体重建广播：丢弃渲染器的 IMGUI 样式缓存，下次绘制用新字体重建。</summary>
         private static void OnSharedFontRebuilt()
         {
+            // 4.2.72：语言切换走的就是字体重建主路径（BlueprintOffsetPlugin.OnGameLanguageChanged → RebuildFontAndTexts），
+            // 这里同步清空名称/建筑缓存，保证切换语言后提示文本立刻按新语言重建（不依赖外部文件挂接）。
+            ClearNameCache();
             HoverCoordPlugin self = Instance;
             if (self == null || self.renderer == null) return;
             self.renderer.ResetFontCache();
+        }
+
+        /// <summary>
+        /// 4.2.72：每帧比较 Localization.CurrentLanguageLCID（单次 int 比较，无分配），
+        /// 变化即清空名称/建筑缓存——字体重建未被触发时（如字体文件未变）也能兜住。
+        /// </summary>
+        private static void CheckLanguageChanged()
+        {
+            int lcid;
+            try { lcid = Localization.CurrentLanguageLCID; }
+            catch { return; }
+            if (lcid == _lastLangLcid) return;
+            if (_lastLangLcid != int.MinValue) ClearNameCache();
+            _lastLangLcid = lcid;
         }
 
         // ---------------- 合并版（DSPMiaoToolbox）：快捷键统一设置入口 ----------------
@@ -224,6 +243,9 @@ namespace HoverCoord
 
         private void Update()
         {
+            // 4.2.72：语言切换检测放在最前（不受打字/关闭状态影响），变化即失效名称与建筑缓存
+            CheckLanguageChanged();
+
             // 游戏文本框打字期间不响应开关热键（与合并版其余热键路径的守卫对齐）
             if (VFInput.inputing) { return; }
 
@@ -367,7 +389,8 @@ namespace HoverCoord
             bool hasSize = TryGetCollisionSize(entity, out boxSize);
 
             string name = GetItemName(entity.protoId);
-            string towerCategory = GetTowerCategory(name);
+            // 4.2.72：分类改由 protoId + PrefabDesc 判定（语言无关），name 只用于提示文本显示
+            string towerCategory = GetTowerCategory(entity.protoId, GetPrefabDesc(entity));
             float towerSpacingUnits = 0f;
             if (towerCategory != null)
             {
@@ -533,7 +556,8 @@ namespace HoverCoord
             Vector3 dir = entity.pos.sqrMagnitude > 0f ? entity.pos.normalized : Vector3.zero;
             cached.lonGrid = BlueprintUtils.GetLongitudeGridIdx(dir, segment);
             cached.latGrid = BlueprintUtils.GetLatitudeGridIdx(dir, segment);
-            cached.towerCategory = GetTowerCategory(GetItemName((short)entity.protoId));
+            // 4.2.72：与 BuildTip 同一套语言无关判定（protoId + PrefabDesc，不再依赖本地化名称）
+            cached.towerCategory = GetTowerCategory(entity.protoId, GetPrefabDesc(entity));
             buildingCache[entity.id] = cached;
             return cached;
         }
@@ -712,31 +736,58 @@ namespace HoverCoord
                 // ignore, show coordinates only
             }
 
-            nameCache[key] = name;
+            // 4.2.72：只在拿到名称时写缓存——原实现无条件写，上面 catch 分支留下的 null 会被永久缓存（负缓存）
+            if (name != null) nameCache[key] = name;
             return name;
         }
 
-        private static string GetTowerCategory(string name)
+        /// <summary>
+        /// 4.2.72：清空名称缓存与建筑扫描缓存（语言切换后 ItemProto.name / 提示文本需按新语言重建）。
+        /// 由 OnSharedFontRebuilt（字体重建=语言切换主路径）与每帧 LCID 变化检测调用。
+        /// </summary>
+        public static void ClearNameCache()
         {
-            if (string.IsNullOrEmpty(name)) return null;
+            nameCache.Clear();
+            buildingCache.Clear();
+            cachedScanPlanet = null;   // 与 buildingCache 同步失效，避免残留旧行星的缓存判定
+        }
 
-            if (name.IndexOf("轨道弹射", StringComparison.Ordinal) >= 0) return "弹射器";
-
-            if (name.IndexOf("风力涡轮", StringComparison.Ordinal) >= 0) return "风力涡轮机";
-
-            if (name.IndexOf("物流", StringComparison.Ordinal) >= 0)
+        // 4.2.72：塔类分类判定改为「语言无关」——原先匹配 ItemProto.name 的中文子串，而 name 随
+        // 游戏语言变化，非中文界面下整块最小间距提示（含「相隔太近」）会整体消失。
+        // 路线：优先 prefab 标志（跨语言、跨版本最稳），PrefabDesc 取不到时退回已核实 protoId 白名单。
+        private static string GetTowerCategory(int protoId, PrefabDesc desc)
+        {
+            if (desc != null)
             {
-                return name.IndexOf("星际", StringComparison.Ordinal) >= 0 ? "星际物流" : "行星物流";
+                // 垂直发射井同属「弹射类」预制体，用 isSilo 排除，避免被当成轨道弹射器算 7.2 间距
+                if (desc.isEjector && !desc.isSilo) { return "弹射器"; }   // 电磁轨道弹射器（2311）
+
+                if (desc.windForcedPower) { return "风力涡轮机"; }   // 仅风力涡轮机为 true（太阳能板走 photovoltaic）
+
+                // 物流站：排除轨道采集器（isVeinCollector）与采集站（isCollectStation），星际/行星由 isStellarStation 区分
+                if (desc.isStation && !desc.isVeinCollector && !desc.isCollectStation)
+                {
+                    return desc.isStellarStation ? "星际物流" : "行星物流";
+                }
+
+                // 电力设施（感应塔 / 无线输电塔 / 卫星配电站）：PrefabDesc 没有 isPowerFacility 这类标志，
+                // 而 isPowerNode 会把风力涡轮机等节点建筑一并算进来（分类语义不等价），故交给下方 ID 白名单判定。
             }
 
-            if (name.IndexOf("感应塔", StringComparison.Ordinal) >= 0 ||
-                name.IndexOf("无线输电", StringComparison.Ordinal) >= 0 ||
-                name.IndexOf("卫星配电", StringComparison.Ordinal) >= 0)
+            // protoId 白名单（已逐条核实游戏资源里名称与 ID 的对应关系；desc 为 null 时同样是兜底）：
+            //   2311 电磁轨道弹射器 / 2203 风力涡轮机 / 2104 星际物流运输站 / 2103 物流运输站
+            //   2201 电力感应塔 / 2202 无线输电塔 / 2212 卫星配电站
+            switch (protoId)
             {
-                return "电力设施";
+                case 2311: { return "弹射器"; }
+                case 2203: { return "风力涡轮机"; }
+                case 2104: { return "星际物流"; }
+                case 2103: { return "行星物流"; }
+                case 2201:
+                case 2202:
+                case 2212: { return "电力设施"; }
+                default: { return null; }
             }
-
-            return null;
         }
 
         private static bool TryGetTowerSpacing(string name, EntityData entity, string category, out float spacingUnits)
@@ -903,6 +954,14 @@ namespace HoverCoord
         /// <summary>共享字体重建（UguiHost 广播 → HoverCoordPlugin 转发）：丢弃缓存的 IMGUI 样式与失败标记，下次绘制用新字体重建。</summary>
         internal void ResetFontCache()
         {
+            // 4.2.72：EnsureStyle 重建时会重新 new Texture2D 赋给 background，旧对象若不销毁就泄漏
+            // （非 play-mode 结束路径不会回收；OnDestroy 只销毁最后一次的那个）。Destroy 仅在主线程可调，判空即可。
+            if (background != null)
+            {
+                Destroy(background);
+                background = null;
+            }
+
             style = null;
             fontFailed = false;
         }
@@ -943,7 +1002,12 @@ namespace HoverCoord
 
             // 先放到屏外，首帧同步时再摆到正确位置（NewRect 为左上锚点，y 向下）
             root = UguiKit.NewRect(canvasRoot, "HoverCoord_Ugui", -9999f, -9999f, 10f, 10f);
-            DSPBlueprintOffset.UguiHost.ApplyWindowScale(root);   // 全局界面缩放（UI/界面缩放，默认 0.9）
+            // 4.2.72：原此处调 UguiHost.ApplyWindowScale(root) 违反 UguiHost.cs 的明文禁止条款
+            // （「指北针/统计覆盖层这类『全屏容器 + 每帧绝对屏幕坐标』的覆盖层禁止调用本方法」，
+            //  见 UguiHost.ApplyWindowScale 注释）：本提示按屏幕像素绝对定位，UiScale>1 时 localScale
+            // 会让 pill 实际尺寸放大而下方钳制/翻转仍按未缩放 w/h 计算，越出屏幕。
+            // 覆盖层按像素 1:1 绘制（与 IMGUI 版 HoverCoordRenderer.OnGUI 完全一致），故不再缩放。
+            // 下方 sizeDelta / preferredWidth / 钳制均以 canvas 单位(1:1 像素)计算，不依赖这里曾设的 localScale。
             bg = root.gameObject.AddComponent<Image>();
             bg.sprite = null;
             bg.color = new Color(0f, 0f, 0f, 158f / 255f);   // 与 IMGUI 版背景色一致

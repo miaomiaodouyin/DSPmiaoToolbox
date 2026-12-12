@@ -223,13 +223,34 @@ namespace TropicBeltSpacing
         /// 1.0.4 之前默认是「赤道 1.6 格 → 极区 1.8 格」，方向反了；
         /// 现在改成「赤道 1.8 格 → 极区 1.6 格」。这里把老配置自动换算过来。
         /// </summary>
+        // 4.2.72：方向校正的引入版本。只有来源于此版本之前的配置才需要翻转
+        // （依据：本方法注释与 1.0.4 的历史说明——该次改动才把默认方向反过来）。
+        private static readonly System.Version DirectionalFixIntroducedVersion = new System.Version(1, 0, 4);
+
         private static void Migrate(ConfigFile cfg, bool hadVersionMarker)
         {
             // 文件里没有标记行 = 旧版本配置（1.0.4 之前），必须执行一次迁移；
             // 只看 Value 无法区分“缺标记”和“已是当前版”（Bind 缺省值就是当前版本号）。
             if (hadVersionMarker && VersionMarker.Value == ConfigVersion) { return; }
 
-            bool oldPair = Mathf.Abs(EquatorBandCells.Value - 1.6f) < 0.001f
+            // 4.2.72：原实现只看「当前值是否恰为 1.6/1.8」而不校验来源版本，
+            // 于是任何后续版本升级都会把用户自己设成 1.6/1.8 的值静默翻转。
+            // 现在先读来源版本：仅当「来源缺失 / 解析失败 / 来源 < 1.0.4」时才做方向校正，
+            // 否则视为用户本意直接跳到写标记。
+            bool needDirectionalFix = true;
+            string rawSource = ReadRawCfgValue(cfg, "General 通用", "ConfigVersion");
+            if (!string.IsNullOrEmpty(rawSource))
+            {
+                System.Version srcVersion;
+                if (System.Version.TryParse(rawSource.Trim(), out srcVersion)
+                    && srcVersion.CompareTo(DirectionalFixIntroducedVersion) >= 0)
+                {
+                    needDirectionalFix = false;   // 已是校正后的版本，1.6/1.8 是用户自己设的
+                }
+            }
+
+            bool oldPair = needDirectionalFix
+                        && Mathf.Abs(EquatorBandCells.Value - 1.6f) < 0.001f
                         && Mathf.Abs(PolarBandCells.Value - 1.8f) < 0.001f;
             if (oldPair)
             {

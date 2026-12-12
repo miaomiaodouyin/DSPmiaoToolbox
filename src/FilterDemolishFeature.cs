@@ -97,6 +97,6 @@ namespace DSPBlueprintOffset
 
         internal static void Info(string msg) { BlueprintOffsetPlugin.LogToolbox(msg); }
         internal static void Warn(string msg) { BlueprintOffsetPlugin.LogToolboxWarning(msg); }
-        internal static void Error(string msg) { BlueprintOffsetPlugin.LogToolboxWarning(msg); }
+        internal static void Error(string msg) { BlueprintOffsetPlugin.LogToolboxError(msg); }
     }
 }

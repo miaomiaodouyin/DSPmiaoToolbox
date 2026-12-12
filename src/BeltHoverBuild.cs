@@ -100,7 +100,22 @@ namespace DSPBlueprintOffset
 
                 PlanetFactory factory = tool.factory;
                 if (factory == null || factory.planet == null || factory.cargoTraffic == null) { return; }
-                if (factory.entityPool[tool.castObjectId].beltId <= 0)
+
+                // castObjectId 可能为负：游戏 BuildTool_Path 悬停到「已放置但未完工的预构建物」时写入的是
+                // -objId（BuildTool_Path.cs 里 objType==None ? castAll[i].objId : -castAll[i].objId），
+                // 而 ObjectIsBelt(负数) 会走 prebuildPool 并返回 true，于是上面两道门槛全部放行。
+                // 直接拿它当 entityPool 下标会抛 IndexOutOfRange（并被下面的 catch 吞成“按键没反应”）。
+                int hoverObjId = tool.castObjectId;
+                if (hoverObjId <= 0 || hoverObjId >= factory.entityPool.Length)
+                {
+                    if (Time.unscaledTime >= _diagAt)
+                    {
+                        _diagAt = Time.unscaledTime + 3f;
+                        BlueprintOffsetPlugin.LogToolbox("[悬浮带] 未触发：悬停对象是在建预构建物或实体池外 id=" + hoverObjId);
+                    }
+                    return;
+                }
+                if (factory.entityPool[hoverObjId].beltId <= 0)
                 {
                     if (Time.unscaledTime >= _diagAt)
                     {
@@ -114,9 +129,9 @@ namespace DSPBlueprintOffset
                 // 万一取不到（极端情况）退回悬停带型号，保证功能不中断
                 int inhand = 0;
                 try { inhand = tool.player != null ? tool.player.inhandItemId : 0; } catch { }
-                if (inhand <= 0) { inhand = factory.entityPool[tool.castObjectId].protoId; }
+                if (inhand <= 0) { inhand = factory.entityPool[hoverObjId].protoId; }
 
-                _hoverObjId = tool.castObjectId;
+                _hoverObjId = hoverObjId;
                 _inhandProtoId = inhand;
                 _inputText = "";                   // 开窗留空（聚焦后直接打数字；回车空 = 0 层同高复制）
                 _ugSyncPending = true;             // UGUI：开窗内容写进 InputField（只此一次）
@@ -127,9 +142,14 @@ namespace DSPBlueprintOffset
                     _winPlaced = true;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // 不允许影响游戏输入
+                // 不允许影响游戏输入，但不能静默：限频记一条，否则功能“按键没反应”时无从排查
+                if (Time.unscaledTime >= _diagAt)
+                {
+                    _diagAt = Time.unscaledTime + 3f;
+                    BlueprintOffsetPlugin.LogToolbox("[悬浮带] 异常：" + ex.GetType().Name + " " + ex.Message);
+                }
             }
         }
 

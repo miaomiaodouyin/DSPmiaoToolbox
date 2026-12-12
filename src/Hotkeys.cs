@@ -140,8 +140,13 @@ namespace TropicBeltSpacing
                 case 306: return 162;  // LeftControl  → VK_LCONTROL
                 case 307: return 165;  // RightAlt     → VK_RMENU
                 case 308: return 164;  // LeftAlt      → VK_LMENU
-                case 309: return 91;   // LeftCommand  → VK_LWIN
-                case 310: return 92;   // RightCommand → VK_RWIN
+                // 4.2.72：Command/Win 映射原先与 Unity 枚举对调（309/310 反了、311/312 落到 -1），
+                // 导致 Command 键完全失效、Windows 键映射到错误的一侧；按枚举逐项校正如下。
+                case 309: return 92;   // 4.2.72 RightMeta/RightCommand → VK_RWIN(92)
+                case 310: return 91;   // 4.2.72 LeftMeta/LeftCommand   → VK_LWIN(91)
+                case 311: return 91;   // 4.2.72 LeftWindows  → VK_LWIN(91)（原落在 -1）
+                case 312: return 92;   // 4.2.72 RightWindows → VK_RWIN(92)（原落在 -1）
+                // 313 = AltGr：Windows 无独立虚拟键（实际由 Ctrl+Alt 合成），此处不支持，返回 -1 由调用方告警
             }
             return -1;                                      // 其它键不支持
         }

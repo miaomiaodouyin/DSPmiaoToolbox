@@ -13,6 +13,7 @@
 // 目标：.NET Framework 4.7.2 / C# 7.3（离线 csc 可编译）
 // ---------------------------------------------------------------------------
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.EventSystems;
@@ -274,6 +275,18 @@ namespace DSPBlueprintOffset
             {
                 BounceState s = _bounce[i];
                 if (s.rt == null) { _bounce.RemoveAt(i); continue; }   // 窗口销毁：清登记
+                // 4.2.72：窗口被 SetOn(root,false) → SetActive(false) 隐藏时，Unity 不会再派发 PointerUp/PointerExit，
+                // held 会永久停在 true —— 按钮下次显示时就卡在 88% 缩放下不来。这里用激活状态兜底复位。
+                // （BounceState 是结构体，改完必须写回 _bounce[i]；rt.gameObject 判空防 Unity 假 null）
+                if (s.held && s.rt.gameObject != null && !s.rt.gameObject.activeInHierarchy)
+                {
+                    s.held = false;
+                    s.cur = 1f;
+                    s.vel = 0f;
+                    s.rt.localScale = Vector3.one;
+                    _bounce[i] = s;
+                    continue;
+                }
                 float target = s.held ? BouncePressScale : 1f;
                 // 弹簧：加速度 ∝ 偏差，阻尼固定；held 时直接跟随（快速下沉）
                 if (s.held)
@@ -351,6 +364,63 @@ namespace DSPBlueprintOffset
 
         public const float PPU = 100f;   // 必须与 CanvasScaler.referencePixelsPerUnit 一致，否则九宫格边框失效
 
+        // ================= 纹理缓存（4.2.72） =================
+
+        // 背景：GenRounded/GenBlueprint 原来每次调用都 new Texture2D，而全项目从不销毁它们 ——
+        // 每开一次窗口（乃至每次重建窗口）就漏一张（GenBlueprint 还是 480×h 全尺寸 RGBA32，几百 KB 起）。
+        // 方案：按 (生成器 | 尺寸 | 半径 | 颜色 | 描边宽) 做键复用同一张纹理，命中即直接返回。
+        // 键字符串只在“未命中、真要生成”时构造（生成频率低，不是每帧路径）；命中路径只有一次字典查找。
+        // ★ 约定（重要）：返回的纹理归缓存所有。调用方只拿它包 Sprite，绝不 UnityEngine.Object.Destroy；
+        //   要整批回收请调 ClearTextureCache()（插件 OnDestroy 调一次）。
+        private static readonly Dictionary<string, Texture2D> _texCache = new Dictionary<string, Texture2D>(16);
+        private static readonly Queue<string> _texCacheOrder = new Queue<string>(16);   // 键的入队顺序（Dictionary 本身无序），超限时淘汰最旧的
+        private static readonly HashSet<string> _texOrdered = new HashSet<string>();    // 与 _texCacheOrder 同步；保证同一键只入队一次，防误淘汰新纹理
+        private const int TexCacheMax = 64;                                            // 本项目实际参数组合 < 20，64 只是安全阀
+
+        /// <summary>4.2.72：缓存键里的浮点统一用不变文化格式（避免不同区域设置下 ToString 产出 "0,5" 之类的键差异）。</summary>
+        private static string Fmt(float v) { return v.ToString("F4", System.Globalization.CultureInfo.InvariantCulture); }
+        private static string Fmt(Color c) { return Fmt(c.r) + "," + Fmt(c.g) + "," + Fmt(c.b) + "," + Fmt(c.a); }
+
+        private static Texture2D TexCacheGet(string key)
+        {
+            Texture2D t;
+            if (!_texCache.TryGetValue(key, out t)) return null;
+            if (t != null) return t;
+            _texCache.Remove(key);   // 缓存项被外部销毁（Unity 假 null）：移除后原地重建；键序仍由队列里那条旧记录负责淘汰
+            return null;
+        }
+
+        private static void TexCachePut(string key, Texture2D tex)
+        {
+            _texCache[key] = tex;
+            if (_texOrdered.Add(key)) _texCacheOrder.Enqueue(key);   // 键已在队列里（覆盖重建）就不重复入队
+            while (_texCache.Count > TexCacheMax && _texCacheOrder.Count > 0)
+            {
+                string old = _texCacheOrder.Dequeue();
+                _texOrdered.Remove(old);
+                if (old == key) { _texCacheOrder.Enqueue(old); _texOrdered.Add(old); continue; }   // 刚放进去的那张不淘汰自己
+                Texture2D dead;
+                if (!_texCache.TryGetValue(old, out dead)) continue;
+                _texCache.Remove(old);
+                if (dead != null) UnityEngine.Object.Destroy(dead);
+            }
+        }
+
+        /// <summary>4.2.72：清空纹理缓存并销毁全部缓存纹理（供插件 OnDestroy 调用，防模组重载后显存残留）。
+        /// 注意：调用后此前发出的 Sprite 会失去底图，只在卸载/退出时调。</summary>
+        public static void ClearTextureCache()
+        {
+            if (_texCache.Count > 0)
+            {
+                List<Texture2D> tmp = new List<Texture2D>(_texCache.Values);
+                _texCache.Clear();
+                for (int i = 0; i < tmp.Count; i++) if (tmp[i] != null) UnityEngine.Object.Destroy(tmp[i]);
+                tmp.Clear();
+            }
+            _texCacheOrder.Clear();
+            _texOrdered.Clear();
+        }
+
         public static Sprite SpriteFrom(Texture2D tex, Vector4 border)
         {
             if (tex == null) return null;
@@ -358,9 +428,14 @@ namespace DSPBlueprintOffset
                                  new Vector2(0.5f, 0.5f), PPU, 0, SpriteMeshType.FullRect, border);
         }
 
-        /// <summary>圆角矩形纹理（白模，用 Image.color 上色）。radius 为像素半径，outlineWidth=0 表示无描边。</summary>
+        /// <summary>圆角矩形纹理（白模，用 Image.color 上色）。radius 为像素半径，outlineWidth=0 表示无描边。
+        /// 4.2.72：改为静态纹理缓存——同参数复用同一张（原来每次都 new 且全项目不销毁 → 每开/重建一次窗口漏一张）。
+        /// 键 = R|宽×高|半径|填充色|描边色|描边宽。返回的纹理归缓存所有：调用方只包 Sprite，不 Destroy。</summary>
         public static Texture2D GenRounded(int w, int h, float radius, Color fill, Color outline, float outlineWidth)
         {
+            string key = "R|" + w + "x" + h + "|r" + Fmt(radius) + "|f" + Fmt(fill) + "|o" + Fmt(outline) + "|ow" + Fmt(outlineWidth);
+            Texture2D cached = TexCacheGet(key);
+            if (cached != null) return cached;
             Texture2D t = new Texture2D(w, h, TextureFormat.RGBA32, false);
             t.wrapMode = TextureWrapMode.Clamp;
             t.filterMode = FilterMode.Bilinear;
@@ -389,14 +464,20 @@ namespace DSPBlueprintOffset
             }
             t.SetPixels(px);
             t.Apply();
+            TexCachePut(key, t);   // 4.2.72：生成一次后入缓存，后续同参数调用直接复用
             return t;
         }
 
         /// <summary>蓝图风格背景纹理（m19401 用户：工具箱窗口背景改成 R2 图标同款蓝图风）。
         /// 深藏青底 + 32px 网格线 + 圆角；整张按窗口实际尺寸烘焙，Simple 拉伸零失真。
-        /// m19444（用户）：虚线框去掉——圆角处虚线穿角外露，只留网格。</summary>
+        /// m19444（用户）：虚线框去掉——圆角处虚线穿角外露，只留网格。
+        /// 4.2.72：同 GenRounded 走静态纹理缓存（键 = B|宽×高|半径）；窗口高度一变就会新生成一张，
+        /// 缓存复用可避免来回拉伸窗口时反复烘焙整张 RGBA32。返回的纹理归缓存所有，调用方不 Destroy。</summary>
         public static Texture2D GenBlueprint(int w, int h, float radius)
         {
+            string key = "B|" + w + "x" + h + "|r" + Fmt(radius);
+            Texture2D cached = TexCacheGet(key);
+            if (cached != null) return cached;
             Color baseC = new Color32(10, 30, 57, 255);      // 藏青底（与 icon 一致）
             Color gridC = new Color32(24, 51, 84, 255);      // 网格线（亮一档）
             Texture2D t = new Texture2D(w, h, TextureFormat.RGBA32, false);
@@ -423,6 +504,7 @@ namespace DSPBlueprintOffset
             }
             t.SetPixels(px);
             t.Apply();
+            TexCachePut(key, t);   // 4.2.72：入缓存（同尺寸高度再次请求直接复用）
             return t;
         }
 

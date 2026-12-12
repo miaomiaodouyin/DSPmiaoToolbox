@@ -35,6 +35,9 @@ namespace DSPBlueprintOffset
         private static Font _font;
         private static int _lastLcid = int.MinValue;       // 游戏语言切换检测（上一次 LCID）
         private static int _healFrame;                     // 字体存活自检节拍（每 60 帧一次）
+        private static int _fontAttempts;                  // 4.2.72：字体创建连续失败次数（成功清零）
+        private static int _fontFailWait;                  // 4.2.72：失败退避剩余帧数（>0 = 本拍不试，防无字体环境日志刷屏）
+        private static int _fontCbErrReports;              // 4.2.72：字体重建回调异常已报条数（最多 3 条）
         private static readonly List<Action> _fontRebuiltCbs = new List<Action>(4);   // 字体重建后的各界面回调
 
         internal static Font Font { get { return _font; } }
@@ -136,8 +139,7 @@ namespace DSPBlueprintOffset
             try
             {
                 if (_canvasRoot != null) return _canvasRoot;
-                EnsureFont();
-                if (_font == null) return null;
+                if (_font == null && !TryCreateFont()) return null;   // 4.2.72：统一尝试入口（含失败退避，防逐帧重试刷日志）
                 _canvasRoot = UguiKit.EnsureCanvas("DSPMiaoToolbox_Ugui", 30000, out _scaler);
                 return _canvasRoot;
             }
@@ -186,7 +188,11 @@ namespace DSPBlueprintOffset
             _healFrame = 0;
             if (_font == null)
             {
-                EnsureFont();       // 之前全灭：每 2 秒重试（用户可能中途装好字体/环境变化）
+                // 4.2.72：原来是「无条件每 60 帧重试」——字体全灭环境（如没装雅黑族的精简系统）下
+                // 每 2 秒重跑一轮三层降级并刷若干条日志。改为失败退避：前 5 次每 60 帧（约 2s）试一次，
+                // 之后降到每 1800 帧（约 30s）试一次；成功即清零（用户中途装好字体照样能自愈）。
+                if (_fontFailWait > 0) { _fontFailWait -= 60; if (_fontFailWait > 0) return; }
+                if (!TryCreateFont()) return;   // 仍全灭：日志由 EnsureFont 各层自己记，这里不重复刷
                 ReassignAllTexts();
                 RaiseFontRebuilt();
                 return;
@@ -195,6 +201,8 @@ namespace DSPBlueprintOffset
             {
                 BlueprintOffsetPlugin.LogToolbox("[UGUI] 字体存活自检失败（'A' 栅格化探针 False），重建字体并重挂全部 Text");
                 RebuildFontAndTexts();
+                if (_font == null) MarkFontAttemptFailed();   // 4.2.72：重建也全灭 → 计入连续失败，进入退避
+                else { _fontAttempts = 0; _fontFailWait = 0; }   // 4.2.72：重建成功 → 失败计数清零
             }
         }
 
@@ -230,20 +238,25 @@ namespace DSPBlueprintOffset
         {
             if (_font != null) return;
             // 层1：OS 字体名（雅黑族——中文界面历史上一直走这层，正常环境最优）
+            // 4.2.72：候选 Font 提到 try 外，探针失败 / 抛异常两条路径都要销毁它
+            //（原来失败就只把局部变量丢掉 → Font + 已请求的字形纹理一直泄漏，重试越多次漏越多）
+            Font f1 = null;
             try
             {
-                Font f = Font.CreateDynamicFontFromOSFont(
+                f1 = Font.CreateDynamicFontFromOSFont(
                     new[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "SimSun", "Arial" }, 15);
-                if (f != null && GlyphsOk(f, true))
+                if (f1 != null && GlyphsOk(f1, true))
                 {
-                    _font = f;
+                    _font = f1;
                     BlueprintOffsetPlugin.LogToolbox("[UGUI] 字体就绪: 层1 OS字体名（雅黑族，中英文 OK）");
                     return;
                 }
                 BlueprintOffsetPlugin.LogToolbox("[UGUI] 层1 OS字体名字形探针失败，降级 OS 字体路径");
             }
             catch (Exception ex) { BlueprintOffsetPlugin.LogToolbox("[UGUI] 层1 OS字体名异常：" + ex.Message); }
+            if (f1 != null && !ReferenceEquals(f1, _font)) UnityEngine.Object.Destroy(f1);   // 4.2.72：已赋给 _font 的不销毁
             // 层2：OS 字体文件路径（绕过 FontEngine 按名字解析：msyh=微软雅黑 simhei=黑体 simsun=宋体）
+            Font f2 = null;   // 4.2.72：同上，层2 候选也要在失败分支销毁
             try
             {
                 string[] paths = Font.GetPathsToOSFonts();
@@ -258,10 +271,10 @@ namespace DSPBlueprintOffset
                             if (pl != null && pl.Contains(prefs[p])) { pick = paths[i]; break; }
                         }
                     if (pick == null) pick = paths[0];
-                    Font f = new Font(pick);
-                    if (f != null && GlyphsOk(f, true))
+                    f2 = new Font(pick);
+                    if (f2 != null && GlyphsOk(f2, true))
                     {
-                        _font = f;
+                        _font = f2;
                         BlueprintOffsetPlugin.LogToolbox("[UGUI] 字体就绪: 层2 OS字体路径 " + pick);
                         return;
                     }
@@ -269,7 +282,8 @@ namespace DSPBlueprintOffset
                 BlueprintOffsetPlugin.LogToolbox("[UGUI] 层2 OS字体路径字形探针失败，降级内置字体");
             }
             catch (Exception ex) { BlueprintOffsetPlugin.LogToolbox("[UGUI] 层2 OS字体路径异常：" + ex.Message); }
-            // 层3：Unity 内置（2022 起叫 LegacyRuntime.ttf；老版本叫 Arial.ttf）
+            if (f2 != null && !ReferenceEquals(f2, _font)) UnityEngine.Object.Destroy(f2);   // 4.2.72：已赋给 _font 的不销毁
+            // 层3：Unity 内置（2022 起叫 LegacyRuntime.ttf；老版本叫 Arial.ttf）——共享内置资源，永不可销毁
             try
             {
                 Font f = null;
@@ -296,10 +310,31 @@ namespace DSPBlueprintOffset
             _font = null;
         }
 
+        // 4.2.72：字体创建的统一入口——所有外部（每帧 Tick / 逐帧 EnsureCanvas / SharedFont）都走这里，
+        // 这样“字体全灭”时既不会逐帧重跑一轮三层降级，也不会重复刷日志。
+        private static bool TryCreateFont()
+        {
+            if (_fontFailWait > 0) return false;   // 退避期：直接放弃本次（不建对象、不写日志）
+            EnsureFont();
+            if (_font != null) { _fontAttempts = 0; _fontFailWait = 0; return true; }   // 成功清零
+            MarkFontAttemptFailed();
+            return false;
+        }
+
+        /// <summary>记一次字体创建失败：前 5 次仍按 60 帧（约 2s）重试，之后降到每 1800 帧（约 30s）一次。</summary>
+        private static void MarkFontAttemptFailed()
+        {
+            _fontAttempts++;
+            if (_fontAttempts < 5) return;
+            _fontFailWait = 1800;   // 每拍扣 60 帧 → 约 30s 后再试一次
+            if (_fontAttempts == 5)
+                BlueprintOffsetPlugin.LogToolboxWarning("[UGUI] 字体连续 5 次创建失败，重试间隔降到约 30 秒（仍会自愈，用户中途装好字体会自动恢复）");
+        }
+
         /// <summary>不需要 Canvas 的场景拿共享字体（IMGUI 样式等）：保证字体已创建（可能为 null，调用方自行兜底）。</summary>
         internal static Font SharedFont()
         {
-            EnsureFont();
+            if (_font == null) TryCreateFont();   // 4.2.72：走统一入口（含失败退避），防每帧重试刷日志
             return _font;
         }
 
@@ -311,7 +346,19 @@ namespace DSPBlueprintOffset
 
         private static void RaiseFontRebuilt()
         {
-            for (int i = 0; i < _fontRebuiltCbs.Count; i++) { try { _fontRebuiltCbs[i](); } catch (Exception) { } }
+            for (int i = 0; i < _fontRebuiltCbs.Count; i++)
+            {
+                try { _fontRebuiltCbs[i](); }
+                catch (Exception ex)
+                {
+                    // 4.2.72：原来是空 catch——回调里把窗口建崩了也完全无痕，界面静默空白/停在旧文本上查不出来。
+                    // 补日志并去抖（最多 3 条）：字体全灭时 _font==null 分支每 60 帧广播一次，不去抖会刷屏。
+                    if (_fontCbErrReports >= 3) continue;
+                    _fontCbErrReports++;
+                    BlueprintOffsetPlugin.LogToolboxWarning(
+                        "[UGUI] 字体重建回调异常 " + i + "：" + ex.GetType().Name + " " + ex.Message);
+                }
+            }
         }
 
         /// <summary>强制重建共享字体，并把新字体重挂到共享 Canvas 下所有 Text（含已建窗口），再广播给各界面回调。</summary>

@@ -135,6 +135,8 @@ $pluginName = $manifest.name
 $version = $manifest.version_number
 
 $staging = Join-Path $OutDir "staging"
+# staging 必须干净：残留的旧文件（例如上一版 dll）会被一起打进 zip
+if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 $pluginDir = Join-Path $staging "BepInEx\plugins\$pluginName"
 New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
@@ -154,9 +156,38 @@ foreach ($f in 'LICENSE', 'THIRD-PARTY-NOTICES') {
 
 $zip = Join-Path $OutDir ("{0}-{1}.zip" -f $pluginName, $version)
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-$zipItems = @((Join-Path $staging 'BepInEx'), (Join-Path $staging 'manifest.json'), (Join-Path $staging 'README.md'), (Join-Path $staging 'icon.png'), (Join-Path $staging 'LICENSE'), (Join-Path $staging 'THIRD-PARTY-NOTICES')) |
-    Where-Object { Test-Path -LiteralPath $_ }
-Compress-Archive -Path $zipItems -DestinationPath $zip -Force
+
+# Thunderstore / r2modman 标准格式：条目路径一律正斜杠、不含无用的空目录条目。
+# Compress-Archive 在 Windows 上会写出 "BepInEx\plugins\..." 这样的反斜杠路径条目，
+# 上传到 Thunderstore 或交给 r2modman 解压时容易踩路径解析的坑，所以这里直接用 ZipArchive 写。
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$zipStream = [System.IO.File]::Open($zip, [System.IO.FileMode]::Create)
+$archive = New-Object System.IO.Compression.ZipArchive($zipStream, [System.IO.Compression.ZipArchiveMode]::Create)
+
+function Add-ZipPath([System.IO.Compression.ZipArchive]$ar, [string]$rootDir, [string]$relPath) {
+    $abs = Join-Path $rootDir $relPath
+    if (-not (Test-Path -LiteralPath $abs)) { return }
+    if (Test-Path -LiteralPath $abs -PathType Container) {
+        Get-ChildItem -LiteralPath $abs -Recurse -File | ForEach-Object {
+            $entry = $_.FullName.Substring($rootDir.Length).TrimStart('\', '/').Replace('\', '/')
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $ar, $_.FullName, $entry, [System.IO.Compression.CompressionLevel]::Optimal)
+        }
+    }
+    else {
+        $entry = $relPath.Replace('\', '/')
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $ar, $abs, $entry, [System.IO.Compression.CompressionLevel]::Optimal)
+    }
+}
+
+foreach ($item in @('BepInEx', 'manifest.json', 'README.md', 'icon.png', 'LICENSE', 'THIRD-PARTY-NOTICES')) {
+    Add-ZipPath -ar $archive -rootDir $staging -relPath $item
+}
+$archive.Dispose()
+$zipStream.Dispose()
 
 # ---- 可选：部署到 r2modman profile，方便直接进游戏测试 ----
 # 4.2.33 实锤：用户实际游戏 = E:\SteamLibrary 直接 Steam 装的原版游戏 + BepInEx（junction 自 profiles\lianji）。

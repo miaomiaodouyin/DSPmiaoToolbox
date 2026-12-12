@@ -256,21 +256,28 @@ Label = "建造秒完成",
         //         之后需把组合整体松开（或松开一部分再重新凑齐）才能再次触发。
 
         private struct ComboState { public bool Down; public bool Edge; public int Frame; }
-        private static readonly Dictionary<string, ComboState> _combos = new Dictionary<string, ComboState>();
+        // 键用整数指纹（不再每帧拼 string）：main 12 位 + 修饰键个数 4 位 + 最多 4 个修饰键各 12 位 = 64 位，
+        // KeyCode 实测最大 ~512 < 4096，故编码是单射，不会与别的组合撞键。
+        private static readonly Dictionary<ulong, ComboState> _combos = new Dictionary<ulong, ComboState>();
 
-        // ComboTick 缓存：Entry 序号 → (上次文本, 主键, 修饰键)；文本没变不重新解析
+        // ComboTick 缓存：Entry 序号 → (上次文本, 是否解析失败, 主键, 修饰键, 组合指纹)；文本没变不重新解析
         private static string[] _tickTexts;
+        private static bool[] _tickBad;
         private static KeyCode[] _tickMains;
         private static KeyCode[][] _tickMods;
+        private static ulong[] _tickHashes;
 
-        private static string ComboKey(KeyCode main, KeyCode[] mods)
+        private static ulong ComboHash(KeyCode main, KeyCode[] mods)
         {
-            string k = ((int)main).ToString();
-            if (mods != null)
+            ulong h = (ulong)((int)main & 0xFFF);
+            int n = mods == null ? 0 : mods.Length;
+            if (n > 4) { n = 4; }
+            h |= (ulong)(n & 0xF) << 12;
+            for (int i = 0; i < n; i++)
             {
-                for (int i = 0; i < mods.Length; i++) { k += "|" + (int)mods[i]; }
+                h |= ((ulong)((int)mods[i] & 0xFFF)) << (16 + 12 * i);
             }
-            return k;
+            return h;
         }
 
         /// <summary>
@@ -279,9 +286,14 @@ Label = "建造秒完成",
         /// </summary>
         public static bool ComboPressed(KeyCode main, KeyCode[] mods)
         {
-            string key = ComboKey(main, mods);
+            return ComboPressed(main, mods, ComboHash(main, mods));
+        }
+
+        /// <summary>同上，但组合指纹由调用方预缓存（热路径零字符串分配）。</summary>
+        public static bool ComboPressed(KeyCode main, KeyCode[] mods, ulong hash)
+        {
             ComboState st;
-            if (!_combos.TryGetValue(key, out st)) { st = default(ComboState); }
+            if (!_combos.TryGetValue(hash, out st)) { st = default(ComboState); }
             if (st.Frame != Time.frameCount)
             {
                 bool down = Input.GetKey(main);
@@ -295,7 +307,7 @@ Label = "建造秒完成",
                 st.Edge = down && !st.Down;   // 从「未凑齐」→「凑齐」的上升沿
                 st.Down = down;
                 st.Frame = Time.frameCount;
-                _combos[key] = st;
+                _combos[hash] = st;
             }
             return st.Edge;
         }
@@ -311,8 +323,10 @@ Label = "建造秒完成",
             if (_tickTexts == null || _tickTexts.Length != es.Length)
             {
                 _tickTexts = new string[es.Length];
+                _tickBad = new bool[es.Length];
                 _tickMains = new KeyCode[es.Length];
                 _tickMods = new KeyCode[es.Length][];
+                _tickHashes = new ulong[es.Length];
             }
             for (int i = 0; i < es.Length; i++)
             {
@@ -324,16 +338,22 @@ Label = "建造秒完成",
                     KeyCode m; KeyCode[] ms;
                     if (!TryParse(text, out m, out ms))
                     {
-                        // 失败也缓存（加哨兵前缀），避免每帧重复解析同一坏文本；换文本后才重试。
-                        _tickTexts[i] = "\0" + text;
+                        // 失败也要缓存，否则每帧重解析并每帧刷一条 Warning（日志爆盘 + 每帧分配）。
+                        // 注意：缓存的是原文本身，另用 _tickBad 标记“这段文本已解析失败”，
+                        // 不能用哨兵前缀（写成 "\0"+text 会让上面的 != 比较恒真，缓存永远不命中）。
+                        _tickTexts[i] = text;
+                        _tickBad[i] = true;
                         try { UnityEngine.Debug.LogWarning("[DSPMiaoToolbox] 快捷键解析失败：" + (es[i].Label ?? "?") + " 原文=\"" + text + "\"（合法格式如 \"LeftAlt + W\"）"); } catch { }
                         continue;
                     }
                     _tickTexts[i] = text;
+                    _tickBad[i] = false;
                     _tickMains[i] = m;
                     _tickMods[i] = ms;
+                    _tickHashes[i] = ComboHash(m, ms);
                 }
-                ComboPressed(_tickMains[i], _tickMods[i]);
+                if (_tickBad[i]) { continue; }
+                ComboPressed(_tickMains[i], _tickMods[i], _tickHashes[i]);
             }
         }
 

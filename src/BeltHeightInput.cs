@@ -61,6 +61,19 @@ namespace DSPBlueprintOffset
         private static bool _tickLogged;
         private static bool _guiBroken;
 
+        // 4.2.72：IMGUI 三行动态文本的脏键缓存。原实现每帧都要 string.Format + 浮点 ToString +
+        // 快捷键拼接（每帧数次小字符串堆分配，长时间挂机累积 GC 抖动）。这里只缓存结果串本身，
+        // 脏键是纯值/引用比较（零分配）：高度、单位模式、生效开关、输入文本、快捷键。
+        private static string _statusCache;              // 状态行（生效中…/未启用）
+        private static string _hintCache;                // 解析提示行
+        private static string _tailCache;                // 底部快捷键提示行
+        private static float _cacheH = float.NaN;        // 高度键（NaN 与任何值不等 → 首次必重建）
+        private static int _cacheUnit = -1;              // 单位键（-1 = 未初始化）
+        private static bool _cacheArmed;                 // 生效开关键
+        private static string _cacheInput;               // 提示行输入文本键（只存引用，比较用内容比较）
+        private static string _cacheHotkey;              // 底部提示的快捷键键
+        private static int _cacheMaxLayers = int.MinValue; // 提示行格数上限键（上限改了钳制值就变）
+
         /// <summary>输入框当前是否打开。EscLogic 前置、输入屏蔽读取。</summary>
         internal static bool WindowOpen { get { return _windowOpen; } }
 
@@ -297,13 +310,9 @@ namespace DSPBlueprintOffset
 
         private static void DrawWindow(int id)
         {
-            string status = _armed
-                ? string.Format(
-                    DSPBlueprintOffset.L10n.T("生效中：{0:0.####} 米（{1:0.####} 格）—— 新拉的传送带都在这个高度",
-                        "Active: {0:0.####} m ({1:0.####} grid) — newly pulled belts will use this height"),
-                    _heightMeters, _heightMeters / LayerMeters)
-                : DSPBlueprintOffset.L10n.T("未启用（传送带贴地）", "Inactive (belts snap to ground)");
-            GUILayout.Label(status);
+            // 4.2.72：状态行改走脏键缓存——原来每帧 string.Format + 两次浮点 ToString（堆分配）；
+            // 高度/单位/开关没变就直接复用上次的串。
+            GUILayout.Label(StatusText());
 
             GUILayout.BeginHorizontal();
             GUILayout.Label(DSPBlueprintOffset.L10n.T("高度", "Height"), GUILayout.Width(48f));
@@ -314,7 +323,8 @@ namespace DSPBlueprintOffset
                 : DSPBlueprintOffset.L10n.T("格", "grid"), GUILayout.Width(34f));
             GUILayout.EndHorizontal();
 
-            GUILayout.Label(ParseHint());
+            // 4.2.72：同样缓存——输入文本/高度/单位没变就不重新解析拼串
+            GUILayout.Label(HintText());
 
             // 应用按钮：点击即按当前输入生效（主要操作方式；回车在输入框内也顺手可用）
             Color oldBg = GUI.backgroundColor;
@@ -325,8 +335,8 @@ namespace DSPBlueprintOffset
             }
             GUI.backgroundColor = oldBg;
 
-            GUILayout.Label(DSPBlueprintOffset.L10n.T("Esc=取消   " + GetHotkeyText() + " 再按一次=关闭",
-                "Esc = cancel   " + GetHotkeyText() + " again = close"));
+            // 4.2.72：底部快捷键提示也缓存（GetHotkeyText 拼接 + 两个候选串原来每帧新建）
+            GUILayout.Label(TailText());
             GUILayout.Space(2f);
             GUI.DragWindow();
 
@@ -372,6 +382,76 @@ namespace DSPBlueprintOffset
                 "Enter a number (up to 4 decimals); unit suffix: 4c = 4 grid high, 5m = 5 m");
         }
 
+        /// <summary>4.2.72：界面缓存全失效（高度/开关/单位/输入变了就调一次，下一帧按需重建）。</summary>
+        private static void InvalidateBeltHeightCache()
+        {
+            _cacheH = float.NaN;
+            _cacheUnit = -1;
+            _cacheArmed = false;
+            _statusCache = null;
+            _hintCache = null;
+            _tailCache = null;
+            _cacheInput = null;
+            _cacheHotkey = null;
+            _cacheMaxLayers = int.MinValue;
+        }
+
+        /// <summary>4.2.72：状态行缓存版——键（高度/单位/开关）不变时直接返回上次的串，零分配。</summary>
+        private static string StatusText()
+        {
+            int unit = CurrentUnitMode();
+            if (_statusCache != null && _cacheH == _heightMeters && _cacheUnit == unit && _cacheArmed == _armed)
+            {
+                return _statusCache;
+            }
+            _cacheH = _heightMeters;
+            _cacheUnit = unit;
+            _cacheArmed = _armed;
+            _statusCache = _armed
+                ? string.Format(
+                    DSPBlueprintOffset.L10n.T("生效中：{0:0.####} 米（{1:0.####} 格）—— 新拉的传送带都在这个高度",
+                        "Active: {0:0.####} m ({1:0.####} grid) — newly pulled belts will use this height"),
+                    _heightMeters, _heightMeters / LayerMeters)
+                : DSPBlueprintOffset.L10n.T("未启用（传送带贴地）", "Inactive (belts snap to ground)");
+            return _statusCache;
+        }
+
+        /// <summary>4.2.72：解析提示行缓存版（ParseHint 内含解析+ToString+拼接，只在输入或单位真变了才重算）。
+        /// 输入文本用内容比较（Ordinal，无分配），_cacheInput 只存引用不拷贝。</summary>
+        private static string HintText()
+        {
+            int unit = CurrentUnitMode();
+            int maxL = 64;
+            try { if (MaxLayersEntry != null && MaxLayersEntry.Value > 0) maxL = MaxLayersEntry.Value; } catch { }
+            if (_hintCache != null && _cacheUnit == unit && _cacheH == _heightMeters &&
+                _cacheMaxLayers == maxL &&
+                string.Equals(_cacheInput, _inputText, StringComparison.Ordinal))
+            {
+                return _hintCache;
+            }
+            _cacheInput = _inputText;          // 只存引用：下次用内容比较判脏，避免每帧拷贝字符串
+            _cacheUnit = unit;
+            _cacheH = _heightMeters;
+            _cacheMaxLayers = maxL;            // 格数上限参与钳制，改了要重算（否则提示里的米数会旧）
+            _hintCache = ParseHint();
+            return _hintCache;
+        }
+
+        /// <summary>4.2.72：底部快捷键提示缓存版（快捷键改了 _cacheHotkey 不等 → 自动重建）。</summary>
+        private static string TailText()
+        {
+            string hk = GetHotkeyText();
+            if (_tailCache != null && string.Equals(_cacheHotkey, hk, StringComparison.Ordinal))
+            {
+                return _tailCache;
+            }
+            _cacheHotkey = hk;
+            _tailCache = DSPBlueprintOffset.L10n.T(
+                "Esc=取消   " + hk + " 再按一次=关闭",
+                "Esc = cancel   " + hk + " again = close");
+            return _tailCache;
+        }
+
         // ---------------- 应用 / 取消 ----------------
 
         private static void Confirm()
@@ -388,6 +468,8 @@ namespace DSPBlueprintOffset
             bool wasArmed = _armed;
             _heightMeters = meters;
             _armed = meters != 0f;
+            // 4.2.72：应用后高度/开关都换了 → 三行缓存整体失效，下一帧重建（不是每帧重建）
+            InvalidateBeltHeightCache();
             _lastInput = (_inputText ?? "").Trim();
 
             if (LastInputEntry != null)
@@ -419,6 +501,8 @@ namespace DSPBlueprintOffset
             bool was = _armed;
             _armed = false;
             _heightMeters = 0f;
+            // 4.2.72：解除后状态行要回到「未启用」，缓存失效一次（避免沿用生效中的旧串）
+            InvalidateBeltHeightCache();
             ClearContinuation();
             if (resetTool && _lastTool != null)
             {

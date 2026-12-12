@@ -2013,7 +2013,10 @@ internal sealed class GiantMinerPlacementJob
                     int itemId = _stationItem.ID;
                     int cnt = 1;
                     _player.package.TakeTailItems(ref itemId, ref cnt, out _, false);
-                    haveItem = itemId == 0;
+                    haveItem = itemId != 0; // 原生语义（StorageComponent.TakeTailItems）：取到料 itemId 保持原值，没取到才清零
+                    // ↑ 与矿机路径（上方 1378 行）同口径。此处曾误写成 itemId == 0，
+                    //   导致「背包有站 → 料被扣走却判定为缺料（白丢一件实物、落地需补料的虚影）」，
+                    //   以及「背包无站 → 判定为有料（免费落地实体站、AddPrebuildDataWithComponents 返回 0 时还凭空返还一件）」。
                 }
             }
 

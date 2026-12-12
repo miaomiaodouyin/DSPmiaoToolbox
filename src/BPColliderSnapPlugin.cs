@@ -209,6 +209,8 @@ namespace DSPBPColliderSnap
         {
             try
             {
+                // 配置镜像（4.3.4）：与 DSPMiaoToolbox 主插件同一套机制，r2modman 更新后能恢复
+                DSPMiaoToolbox.CfgMigrator.TickBackup(_cfgPath, NAME + ".cfg");
                 if (VFInput.inputing) return;
                 // 3.3.2 起顺序无关：主键/修饰键不分先后，凑齐当帧触发一次
                 if (DSPMiaoToolbox.HotkeyHub.ComboPressed(_mainKey, _modifierKeys))
@@ -251,10 +253,13 @@ namespace DSPBPColliderSnap
             try { Directory.CreateDirectory(dir); } catch { }
 
             path = Path.Combine(dir, NAME + ".cfg");
-            DSPMiaoToolbox.CfgMigrator.RestorePluginCfg(path, NAME + ".cfg"); // 合并版：从旧模组目录迁移玩家已有设置（尽力而为）
+            DSPMiaoToolbox.CfgMigrator.RestorePluginCfg(path, NAME + ".cfg"); // 合并版：从旧模组目录 / 镜像备份迁移玩家已有设置（尽力而为）
             try
             {
-                return new ConfigFile(path, true);
+                ConfigFile snapCfg = new ConfigFile(path, true);
+                // 4.3.4：立刻镜像一份到 BepInEx/config/<NAME>.cfg.bak（r2modman 更新会清空插件目录）
+                DSPMiaoToolbox.CfgMigrator.BackupPluginCfg(path, NAME + ".cfg");
+                return snapCfg;
             }
             catch (Exception ex)
             {
@@ -266,7 +271,12 @@ namespace DSPBPColliderSnap
 
         private void SaveQuiet()
         {
-            try { if (_cfg != null) _cfg.Save(); } catch { }
+            try
+            {
+                if (_cfg != null) _cfg.Save();
+                DSPMiaoToolbox.CfgMigrator.BackupPluginCfg(_cfgPath, NAME + ".cfg");   // 4.3.4 镜像备份
+            }
+            catch { }
         }
 
         private static bool IsModifierKey(KeyCode key)

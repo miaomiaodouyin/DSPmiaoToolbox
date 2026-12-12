@@ -187,7 +187,11 @@ namespace DSPBlueprintOffset
 
         internal static void ApplyInputBlock()
         {
-            if (!_windowOpen) { return; }
+            // 4.2.72：_guiBroken（窗口因 IMGUI 异常被停用）时窗口一个像素都画不出来，
+            // 但 _windowOpen 仍为 true —— 原来这里只判 _windowOpen，于是屏幕中央 340×540
+            // 区域继续 VFInput.inputing=true + ResetInputAxes()，玩家看到的是
+            // 「中间一大块点不动、框选/拖拽全失灵，却没有任何窗口」，无从判断是谁在吞输入。
+            if (!_windowOpen || _guiBroken) { return; }
             try
             {
                 // ★ 只在鼠标位于窗口上时才屏蔽游戏键位/点击穿透。
@@ -1018,6 +1022,10 @@ namespace DSPBlueprintOffset
 
         private static void OpenWindow()
         {
+            // 4.2.72：_guiBroken 只有置 true、从无复位点 —— 一次 IMGUI 异常后 DrawWindow 永久早退
+            // （234 行 `if (!_windowOpen || _guiBroken) return;`），按快捷键窗口再也不出现，
+            // 玩家只能重启游戏。重开即重新尝试绘制：这里先自愈。
+            _guiBroken = false;
             _windowOpen = true;
             _inX = "0"; _inY = "0"; _inZ = "0";
             _status = "";

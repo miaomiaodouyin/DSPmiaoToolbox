@@ -1489,6 +1489,10 @@ namespace DSPBlueprintOffset
         private static void RefreshFavoriteRows(PlanetData planet, int astroFilter, int timeLevel)
         {
             _favTextVersion++;   // 无论结果如何，文本都可能变化 → 下一次绘制重算测宽
+            // 行类型标志必须与其它收藏列表同生命周期清空：_favKills 只在尾部 Add(false/true)，
+            // 漏清会让第 2 轮起行类型永远停在首轮结果（击杀行按物品行画、物品行按击杀行画），
+            // 且该 List 每 0.5 秒追加一次、永不缩短（静默内存增长）。
+            _favKills.Clear();
             _favItemIds.Clear(); _favIcons.Clear(); _favNames.Clear(); _favProdTexts.Clear(); _favConsTexts.Clear();
             _favScanIds.Clear(); _favScanProtos.Clear(); _favScanProd.Clear(); _favScanCons.Clear();
             _favScopeIdx.Clear(); _favOrd.Clear();
@@ -1592,8 +1596,8 @@ namespace DSPBlueprintOffset
                     _favItemIds.Add(_favScanIds[i]);
                     _favIcons.Add(ip.iconSprite);
                     _favNames.Add(ip.name);
-                    _favProdTexts.Add(_favScanProd[i].ToString("0.#"));
-                    _favConsTexts.Add(_favScanCons[i].ToString("0.#"));
+                    _favProdTexts.Add(_favScanProd[i].ToString("0.#", System.Globalization.CultureInfo.InvariantCulture));
+                    _favConsTexts.Add(_favScanCons[i].ToString("0.#", System.Globalization.CultureInfo.InvariantCulture));
                     _favKills.Add(false);
                 }
 
@@ -1663,7 +1667,7 @@ namespace DSPBlueprintOffset
                     _favItemIds.Add(_killScanIds[i]);
                     _favIcons.Add(mp.iconSprite);
                     _favNames.Add(mp.name);
-                    _favProdTexts.Add(_killScanRate[i].ToString("0.#"));
+                    _favProdTexts.Add(_killScanRate[i].ToString("0.#", System.Globalization.CultureInfo.InvariantCulture));
                     _favConsTexts.Add(string.Empty);
                     _favKills.Add(true);
                 }
@@ -3516,9 +3520,9 @@ namespace DSPBlueprintOffset
         /// 原版 CheckBuildConditions 在碰撞失败分支会提前 return，物流站距离判定走不到；
         /// 无碰撞清掉碰撞位后按原版口径手动补检一遍。常量与逻辑取自
         /// BuildTool_Click.CheckBuildConditions 的 IL（sqrMagnitude 阈值）：
-        ///   普通物流站 vs 普通物流站 225（15 m）；收集器 vs 普通物流站 625（25 m）；
-        ///   任一方为星际站时改用 841（29 m）/ 收集站 14297（≈119.6 m）；
-        ///   双方均为收集器时阈值 0（任意距离都算过近，原版同款）。
+        ///   普通物流站 vs 普通物流站 225（15 m）；
+        ///   任一方为星际站 / 收集站时改用 14297（≈119.6 m）；
+        ///   双方均为矿脉采集器时阈值 0（任意距离都算过近，原版同款）。
         /// 条件值：物流站 → TowerTooClose(8)；收集器 → MK2MinerTooClose(11)。
         /// </summary>
         private static void CheckStationTooClose(BuildTool __instance, List<BuildPreview> bps, ref bool __result, ref bool anyFail, out EBuildCondition hitCondition)
@@ -3541,8 +3545,9 @@ namespace DSPBlueprintOffset
 
                 bool pvVein = desc.isVeinCollector;
                 bool pvStellar = desc.isStellarStation;
-                float vsNormal = pvVein ? 625f : 225f;
-                float vsCollect = desc.isCollectStation ? 14297f : 841f;
+                // 阈值常量按原版口径就地内联（普通 225 = 15 m；星际/收集站 14297 ≈ 119.6 m；
+                // 双方均为矿脉采集器 → 0 = 任意距离都算过近）。类型过滤已保证「矿机 vs 普通站」不会出现，
+                // 因此旧的 625（25 m）分支永远不会命中，已删除以免误导。
                 Vector3 pos = bp.lpos;
                 bool tooClose = false;
 
@@ -3556,12 +3561,20 @@ namespace DSPBlueprintOffset
                         if (st == null || st.id != s) { continue; }
                         if (st.isVeinCollector != pvVein) { continue; }               // 类型不匹配：原版跳过
                         bool stStellar = st.isStellar;
-                        float minSqr = (stStellar || pvStellar) ? vsCollect : vsNormal;
-                        // EntityData 是结构体（非引用类型），有效槽位直接取值比较
+                        // 4.2.72：StationComponent 没有 isCollectStation（只有 PrefabDesc 有），
+                        // 直接读会 CS1061 编不过。按实体 protoId 反查该站的 PrefabDesc 取收集站标记。
                         if (entityPool != null && st.entityId > 0 && st.entityId < entityPool.Length)
                         {
-                            EntityData ed = entityPool[st.entityId];
-                            if ((ed.pos - pos).sqrMagnitude < minSqr) { tooClose = true; break; }
+                            EntityData edSt = entityPool[st.entityId];
+                            ItemProto ipSt = LDB.items.Select(edSt.protoId);
+                            bool stCollect = ipSt != null && ipSt.prefabDesc != null && ipSt.prefabDesc.isCollectStation;
+                            // vsCollect 必须看双方：已建成的星际收集站也要让阈值放大到 14297
+                            float vsCollectHere = (desc.isCollectStation || stCollect) ? 14297f : 841f;
+                            // 双方均为矿脉采集器 → 阈值 0（任意距离都算过近，原版同款）；
+                            // 0 必须单独短路，写成 sqrMagnitude < 0 永远不成立
+                            float minSqr = pvVein ? 0f : ((stStellar || pvStellar) ? vsCollectHere : 225f);
+                            // EntityData 是结构体（非引用类型），有效槽位直接取值比较
+                            if (minSqr <= 0f || (edSt.pos - pos).sqrMagnitude < minSqr) { tooClose = true; break; }
                         }
                     }
                 }
@@ -3578,8 +3591,11 @@ namespace DSPBlueprintOffset
                         if (ip == null || ip.prefabDesc == null || !ip.prefabDesc.isStation) { continue; }
                         if (ip.prefabDesc.isVeinCollector != pvVein) { continue; }
                         bool pdStellar = ip.prefabDesc.isStellarStation;
-                        float minSqr = (pvVein && pdStellar) ? 0f : ((pdStellar || pvStellar) ? vsCollect : vsNormal);
-                        if ((pd.pos - pos).sqrMagnitude < minSqr) { tooClose = true; break; }
+                        // 3583 行已强制 pdVein == pvVein，故「pvVein && pdStellar」这种写法恒假（矿机不可能是星际站）；
+                        // 正确口径：双方都是矿脉采集器 → 0（任意距离过近），0 单独短路。
+                        float pdVsCollect = (ip.prefabDesc.isCollectStation || desc.isCollectStation) ? 14297f : 841f;
+                        float minSqr = pvVein ? 0f : ((pdStellar || pvStellar) ? pdVsCollect : 225f);
+                        if (minSqr <= 0f || (pd.pos - pos).sqrMagnitude < minSqr) { tooClose = true; break; }
                     }
                 }
 

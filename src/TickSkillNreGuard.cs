@@ -18,7 +18,7 @@ namespace DSPBlueprintOffset
     [HarmonyPatch(typeof(LocalGeneralProjectile), nameof(LocalGeneralProjectile.TickSkillLogic))]
     internal static class Patch_TickSkillNreGuard
     {
-        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator il)
         {
             var codes = new List<CodeInstruction>(instructions);
 
@@ -65,13 +65,26 @@ namespace DSPBlueprintOffset
                 throw new InvalidOperationException("TickSkillNreGuard: exit ret not found");
 
             // 5) 逆序在每个使用点前插入 ldloc ; conv.u ; brfalse → ret
+            // 关键 1（目标稳定性）：跳转目标必须先把 CodeInstruction 对象取出来固定住，不能在循环里写 codes[retIdx]。
+            // 每插入一个守卫（3 条指令）都插在 retIdx 之前，retIdx 会前移 3 —— 循环里再读 codes[retIdx]
+            // 拿到的是「当时的第 retIdx 条」，第 2 个守卫会跳到 op_Multiply 的参数链中段（InvalidProgramException），
+            // 第 3 个会跳回自己的 ldloc（守卫形同失效，原版 NRE 照旧）。
+            // 关键 2（HarmonyX Cecil 路径的分支操作数必须是 Label）：
+            //   ILManipulator.Prepare 只在 transpiler 运行【前】把原方法分支的 CodeInstruction operand 转成 Label；
+            //   transpiler 新插入的分支若 operand 还是 CodeInstruction，WriteTo 会直接 Emit(Brfalse, CodeInstruction)，
+            //   EmitterExtensions 的动态分派器不认这个类型 → "The operand is none of the supported types!"
+            //   （游戏内红字报错的根因）。正确做法：il.DefineLabel() 拿真 Label 挂到 ret 指令的 labels 上，
+            //   WriteTo 会 MarkLabel 把它钉在 ret 之前。
+            CodeInstruction retIns = codes[retIdx];
+            var retLbl = il.DefineLabel();
+            retIns.labels.Add(retLbl);
             for (int k = useIdxs.Count - 1; k >= 0; k--)
             {
                 var guard = new List<CodeInstruction>
                 {
                     new CodeInstruction(OpCodes.Ldloc, targetLocal),
                     new CodeInstruction(OpCodes.Conv_U),
-                    new CodeInstruction(OpCodes.Brfalse, codes[retIdx]),
+                    new CodeInstruction(OpCodes.Brfalse, retLbl),
                 };
                 codes.InsertRange(useIdxs[k], guard);
             }

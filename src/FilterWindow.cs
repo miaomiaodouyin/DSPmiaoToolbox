@@ -93,7 +93,14 @@ namespace DSPBlueprintOffset
         private int _demolishPlanetId = -1;   // 拆除目标所属星球：换星球必须中止，防 objId 撞新星球的实体
         private bool _demolishRunning;
         private readonly FdRefundAggregator _agg = new FdRefundAggregator();   // 1.6.0 聚合返还器
-        private static bool _aggBrokenStatic;                                  // 熔断丝：聚合通道炸过就整局回退原版路径
+        // 4.2.72：熔断丝由 static 改成实例字段。原 static 版置位后进程内永不复位（Shutdown/Close/
+        // AbortDemolish/BeginDemolish/换星球都不清），一次熔断 = 本进程所有存档恒走逐对象返还，
+        // 静默性能回退。实例字段 + BeginDemolish 开头清零，熔断只影响当前这次任务。
+        private bool _aggBroken;
+        // 4.2.72：拆除完成文案暂存。完成帧把结果存这里、不直接写 _progress——否则紧接着的 KickScan
+        // 同步把进度改成"统计中…"，扫描落地后 ApplyScanIfDone 再写"没有可拆建筑"/空串，玩家永远
+        // 看不到拆除数量/返还统计。改由 ApplyScanIfDone 把这句补显示出来。
+        private string _pendingResultText;
         private int _pumpFrames;                                               // 1.7.0 极速模式：泵已运行帧数（落袋/文字降频用）
         private bool _uxMode;                                                  // 2.0.0 全拆模式（全选=UX助手初始化同款+完整返还）
         private int _uxCursor;                                                 // 全拆模式：entityPool 游标（1 起步）
@@ -200,12 +207,12 @@ namespace DSPBlueprintOffset
             if (pid != _planetId || _rows.Count == 0)
             {
                 _planetId = pid;
-                _planetName = p != null && !string.IsNullOrEmpty(p.name) ? p.name : "未知星球";
+                _planetName = p != null && !string.IsNullOrEmpty(p.name) ? p.name : L10n.T("未知星球", "Unknown planet");
                 _selected.Clear();
                 KickScan();
             }
             if (_searchInput != null && (_searchInput.text ?? "") != _search) _searchInput.text = _search;
-            UguiKit.SetText(_title, "筛选删除 · " + _planetName);
+            UguiKit.SetText(_title, L10n.T("筛选删除", "Filter Demolish") + " · " + _planetName);
             UpdateDemolishLabel();
             UpdateSummary();
             if (_blocker != null) UguiKit.SetOn(_blocker, true);
@@ -247,7 +254,7 @@ namespace DSPBlueprintOffset
             if (pid != _planetId)
             {
                 _planetId = pid;
-                _planetName = p != null && !string.IsNullOrEmpty(p.name) ? p.name : "未知星球";
+                _planetName = p != null && !string.IsNullOrEmpty(p.name) ? p.name : L10n.T("未知星球", "Unknown planet");
                 _selected.Clear();
                 AbortDemolish();
                 if (_open) { KickScan(); Close(); }
@@ -294,7 +301,8 @@ namespace DSPBlueprintOffset
                 _rows.Clear();
                 RebuildList();
                 UpdateSummary();
-                UguiKit.SetText(_progress, "当前星球没有可拆除的建筑。");
+                // 4.2.72：完成文案优先（拆除后星球可能已空，无 factory 也要能显示统计）
+                UguiKit.SetText(_progress, TakePendingResult(L10n.T("当前星球没有可拆除的建筑。", "No demolishable buildings on this planet.")));
                 return;
             }
             if (_scanRunning) return;
@@ -303,7 +311,9 @@ namespace DSPBlueprintOffset
             _scanError = null;
             _scanFactory = f;
             bool parallel = FdPlugin.CfgParallelScan != null && FdPlugin.CfgParallelScan.Value;
-            UguiKit.SetText(_progress, "统计中…（多线程）");
+            // 4.2.72：这里的"统计中…"会覆盖完成帧刚写的进度；完成文案已暂存在 _pendingResultText，
+            // 由 ApplyScanIfDone 在扫描落地后补显示（不再被这句吞掉）。
+            UguiKit.SetText(_progress, L10n.T("统计中…（多线程）", "Scanning… (multithreaded)"));
             PlanetFactory factory = f;
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -343,7 +353,8 @@ namespace DSPBlueprintOffset
             if (_scanError != null)
             {
                 FdPlugin.Warn("扫描失败：" + _scanError);
-                UguiKit.SetText(_progress, "统计失败：" + _scanError);
+                _pendingResultText = null;   // 4.2.72：扫描失败时进度行只放错误，完成文案丢弃（日志已留痕）
+                UguiKit.SetText(_progress, L10n.T("统计失败：", "Scan failed: ") + _scanError);
                 return;
             }
             Dictionary<int, int> counts = _scanResult ?? new Dictionary<int, int>();
@@ -380,8 +391,21 @@ namespace DSPBlueprintOffset
             RebuildList();
             UpdateSummary();
             UpdateDemolishLabel();
-            if (_rows.Count == 0) UguiKit.SetText(_progress, "当前星球没有可拆除的建筑。");
-            else UguiKit.SetText(_progress, "");
+            // 4.2.72：待显示的拆除完成文案优先（完成帧→KickScan→这里），没有再按原逻辑写
+            if (_rows.Count == 0)
+                UguiKit.SetText(_progress, TakePendingResult(L10n.T("当前星球没有可拆除的建筑。", "No demolishable buildings on this planet.")));
+            else
+                UguiKit.SetText(_progress, TakePendingResult(""));
+        }
+
+        /// <summary>4.2.72：取走待显示的完成文案（取一次即清空），没有则返回 fallback。
+        /// 用于"完成帧写文案 → 同帧 KickScan 改写进度 → 扫描落地补显示"这条链路。</summary>
+        private string TakePendingResult(string fallback)
+        {
+            string s = _pendingResultText;
+            if (string.IsNullOrEmpty(s)) return fallback;
+            _pendingResultText = null;
+            return s;
         }
 
         // ================= 拆除泵 =================
@@ -389,9 +413,13 @@ namespace DSPBlueprintOffset
         private void BeginDemolish()
         {
             if (_demolishRunning || _selected.Count == 0) return;
+            // 4.2.72：每次新任务开头清熔断丝与上次残留的完成文案——熔断/结果文案不跨任务累积，
+            // 换星球/中止/重开都能重新尝试聚合返还、且不会把旧统计显示成新结果。
+            _aggBroken = false;
+            _pendingResultText = null;
             PlanetData p = SafeLocalPlanet();
             PlanetFactory f = p != null ? p.factory : null;
-            if (f == null) { UguiKit.SetText(_progress, "当前星球没有可拆除的建筑。"); return; }
+            if (f == null) { UguiKit.SetText(_progress, L10n.T("当前星球没有可拆除的建筑。", "No demolishable buildings on this planet.")); return; }
 
             // 2.0.0 全拆模式：勾选了列表里全部类型 → UX助手"初始化行星"同款方案
             // （直通 entityPool 逐体拆，不收集目标、不走筛选引擎），但仍做完整聚合返还。
@@ -402,7 +430,7 @@ namespace DSPBlueprintOffset
                 int limit = Math.Min(f.entityCursor, pool.Length);
                 for (int i = 1; i < limit; i++)
                     if (pool[i].id != 0) count++;
-                if (count == 0) { UguiKit.SetText(_progress, "当前星球没有可拆除的建筑。"); return; }
+                if (count == 0) { UguiKit.SetText(_progress, L10n.T("当前星球没有可拆除的建筑。", "No demolishable buildings on this planet.")); return; }
 
                 _uxMode = true;
                 _uxCursor = 1;
@@ -428,7 +456,7 @@ namespace DSPBlueprintOffset
             HashSet<int> filter = new HashSet<int>(_selected);
             bool parallel = FdPlugin.CfgParallelScan != null && FdPlugin.CfgParallelScan.Value;
             List<int> targets = DemolishEngine.CollectTargets(f, filter, parallel);
-            if (targets.Count == 0) { UguiKit.SetText(_progress, "选中的类型在星球上没有实例。"); return; }
+            if (targets.Count == 0) { UguiKit.SetText(_progress, L10n.T("选中的类型在星球上没有实例。", "Selected types have no instances on this planet.")); return; }
 
             _pending.Clear();
             // 2.2.0 队列按 [普通建筑 → 仓储类 → 传送带] 三桶重排——普通建筑轻快，
@@ -475,10 +503,11 @@ namespace DSPBlueprintOffset
             return FdPlugin.CfgTurbo == null || FdPlugin.CfgTurbo.Value;
         }
 
-        /// <summary>1.6.0：是否走聚合返还路径（配置开关 + 熔断丝状态）。</summary>
-        private static bool UseAggregate()
+        /// <summary>1.6.0：是否走聚合返还路径（配置开关 + 熔断丝状态）。
+        /// 4.2.72：改实例方法——熔断丝是实例字段（每次任务开头复位），不再整局残留。</summary>
+        private bool UseAggregate()
         {
-            return !_aggBrokenStatic &&
+            return !_aggBroken &&
                    (FdPlugin.CfgAggregateRefund == null || FdPlugin.CfgAggregateRefund.Value);
         }
 
@@ -492,6 +521,7 @@ namespace DSPBlueprintOffset
             _uxPhase = 0;
             _beltPathsSeen.Clear();
             _pending.Clear();
+            _pendingResultText = null;   // 4.2.72：中止后不再补显示这次任务的完成文案（任务已作废）
             if (_agg.HasPending)
             {
                 _agg.SafeFlush();   // 已拆掉的实体物资必须落袋，中止也不能丢
@@ -517,7 +547,7 @@ namespace DSPBlueprintOffset
 
             PlayerAction_Build ab = GetActionBuild();
             PlanetFactory f = p.factory;
-            if (ab == null || f == null) { AbortDemolish(); UguiKit.SetText(_progress, "拆除中止：找不到玩家建造动作。"); return; }
+            if (ab == null || f == null) { AbortDemolish(); UguiKit.SetText(_progress, L10n.T("拆除中止：找不到玩家建造动作。", "Aborted: player build action not found.")); return; }
 
             bool turbo = UseTurbo();
             int batch = turbo
@@ -617,20 +647,25 @@ namespace DSPBlueprintOffset
             {
                 if (!_agg.Flush(ab.player))
                 {
-                    _aggBrokenStatic = true;
+                    _aggBroken = true;   // 4.2.72：熔断只作用于本次任务（BeginDemolish 开头复位）
                     FdPlugin.Warn("聚合返还已熔断：本任务剩余目标改走原版逐对象返还。已入包部分不丢。");
+                    // 4.2.72：Warn 受 CfgEnableLog 闸门（默认无输出）→ 补一条 Error 级留痕，
+                    // 否则"熔断后整局慢一倍"在日志里完全看不见。
+                    FdPlugin.Error("聚合返还已熔断：本次任务后续目标改走原版逐对象返还（物资不丢，仅性能回退）；下次拆除任务自动重试聚合通道。");
                 }
             }
 
             if (!turbo || finalFrame || (_pumpFrames % 5) == 0)
             {
+                // 4.2.72：阶段模板整句走 L10n.T（string.Format 的模板不能只译片段，语序会坏）
                 string stage = _uxMode
-                    ? (_uxPhase == 2 ? "传送带收尾… {0}/{1}{2}"
-                     : _uxPhase == 1 ? "清仓收尾… {0}/{1}{2}"
-                     : "全拆中… {0}/{1}{2}")
-                    : "正在拆除… {0}/{1}{2}";
+                    ? (_uxPhase == 2 ? L10n.T("传送带收尾… {0}/{1}{2}", "Belts finishing… {0}/{1}{2}")
+                     : _uxPhase == 1 ? L10n.T("清仓收尾… {0}/{1}{2}", "Storage finishing… {0}/{1}{2}")
+                     : L10n.T("全拆中… {0}/{1}{2}", "Demolishing all… {0}/{1}{2}"))
+                    : L10n.T("正在拆除… {0}/{1}{2}", "Demolishing… {0}/{1}{2}");
                 UguiKit.SetText(_progress, string.Format(stage,
-                    _pendingDone, _pendingTotal, _pendingFailed > 0 ? "（失败 " + _pendingFailed + "）" : ""));
+                    _pendingDone, _pendingTotal,
+                    _pendingFailed > 0 ? L10n.T("（失败 ", " (failed ") + _pendingFailed + ")" : ""));
             }
 
             if (finalFrame)
@@ -640,11 +675,20 @@ namespace DSPBlueprintOffset
                 string refundNote = "";
                 if (_agg.TotalCount > 0)
                 {
-                    refundNote = "，返还 " + _agg.TypesTouched + " 种/" + _agg.TotalCount + " 件物资";
-                    if (_agg.LostValue > 0) refundNote += "，背包已满未入包 " + _agg.LostValue + " 件";
+                    refundNote = L10n.T("，返还 ", ", refunded ") + _agg.TypesTouched
+                        + L10n.T(" 种/", " types /") + _agg.TotalCount + L10n.T(" 件物资", " items");
+                    if (_agg.LostValue > 0)
+                        refundNote += L10n.T("，背包已满未入包 ", ", inventory full, ") + _agg.LostValue
+                            + L10n.T(" 件", " items left out");
                 }
-                UguiKit.SetText(_progress, string.Format(_uxMode ? "全拆完成：拆除 {0} 个建筑{1}{2}。" : "完成：拆除 {0} 个建筑{1}{2}。",
-                    _pendingTotal - _pendingFailed, refundNote, _pendingFailed > 0 ? "，失败 " + _pendingFailed : ""));
+                // 4.2.72：完成文案存进 _pendingResultText，不直接 SetText——紧接着的 KickScan 会同步写
+                // "统计中…"，真正显示交给 ApplyScanIfDone（扫描落地后补上这句）。
+                _pendingResultText = string.Format(
+                    _uxMode
+                        ? L10n.T("全拆完成：拆除 {0} 个建筑{1}{2}。", "Demolish-all done: {0} buildings removed{1}{2}.")
+                        : L10n.T("完成：拆除 {0} 个建筑{1}{2}。", "Done: {0} buildings removed{1}{2}."),
+                    _pendingTotal - _pendingFailed, refundNote,
+                    _pendingFailed > 0 ? L10n.T("，失败 ", ", failed ") + _pendingFailed : "");
                 FdPlugin.Info((_uxMode ? "全拆完成：" : "批量拆除完成：") + (_pendingTotal - _pendingFailed) + "/" + _pendingTotal
                     + (_agg.TotalCount > 0
                         ? "，返还 " + _agg.TypesTouched + " 种/" + _agg.TotalCount + " 件"
@@ -849,7 +893,7 @@ namespace DSPBlueprintOffset
             // 标题行
             _title = UguiKit.NewText(_window, "title", 16f, 0f, 380f, HeaderH, 17,
                 new Color(0.92f, 0.95f, 1f), TextAnchor.MiddleLeft, true, _font);
-            _title.text = "筛选删除";
+            _title.text = L10n.T("筛选删除", "Filter Demolish");
             Text closeX = null;
             _btnClose = UguiKit.NewPill(_window, "btnClose", W - 16f - 30f, (HeaderH - 30f) * 0.5f, 30f, 30f,
                 "X", 15, _pillBg, neutral, _font, Close);
@@ -861,12 +905,12 @@ namespace DSPBlueprintOffset
             // 搜索行
             _searchInput = MakeSearchInput(_window, 16f, SearchY, 240f, SearchH);
             _btnSelectAll = UguiKit.NewPill(_window, "btnAll", 266f, SearchY, 58f, SearchH,
-                "全选", 13, _pillBg, neutral, _font, OnClickSelectAll);
+                L10n.T("全选", "All"), 13, _pillBg, neutral, _font, OnClickSelectAll);
             _btnClear = UguiKit.NewPill(_window, "btnClear", 330f, SearchY, 58f, SearchH,
-                "清空", 13, _pillBg, neutral, _font, OnClickClear);
+                L10n.T("清空", "Clear"), 13, _pillBg, neutral, _font, OnClickClear);
             Text searchTip = UguiKit.NewText(_window, "searchTip", 398f, SearchY, W - 398f - 16f, SearchH, 12,
                 new Color(0.55f, 0.62f, 0.7f), TextAnchor.MiddleLeft, false, _font);
-            searchTip.text = "输入名称 / ID 过滤";
+            searchTip.text = L10n.T("输入名称 / ID 过滤", "Filter by name / ID");
 
             // 列表（滚动）
             BuildList();
@@ -875,7 +919,7 @@ namespace DSPBlueprintOffset
             _progress = UguiKit.NewText(_window, "progress", 16f, FooterY + 2f, 320f, FooterBtnH + 20f, 13,
                 new Color(0.85f, 0.88f, 0.92f), TextAnchor.MiddleLeft, false, _font);
             _btnDemolish = UguiKit.NewPill(_window, "btnDemolish", 352f, FooterY, 122f, FooterBtnH,
-                "拆除所选", 14, _pillBg, accent, _font, OnClickDemolish);
+                L10n.T("拆除所选", "Demolish selected"), 14, _pillBg, accent, _font, OnClickDemolish);
             _btnDemolishImg = _btnDemolish.GetComponent<Image>();
             _btnDemolishLabel = UguiKit.PillLabel(_btnDemolish);
         }
@@ -901,7 +945,7 @@ namespace DSPBlueprintOffset
                 new Color(0.92f, 0.95f, 1f), TextAnchor.MiddleLeft, false, _font);
             Text ph = UguiKit.NewText(rt, "ph", 8f, 0f, w - 16f, h, 13,
                 new Color(0.5f, 0.56f, 0.64f), TextAnchor.MiddleLeft, false, _font);
-            ph.text = "搜索建筑…";
+            ph.text = L10n.T("搜索建筑…", "Search buildings…");
             InputField inp = rt.gameObject.AddComponent<InputField>();
             inp.textComponent = txt;
             inp.text = "";
@@ -1104,7 +1148,10 @@ namespace DSPBlueprintOffset
                 total += _rows[i].count;
                 if (_rows[i].selected) hitSel += _rows[i].count;
             }
-            UguiKit.SetText(_summary, string.Format("共 {0} 类 · {1} 个 · 已选 {2} 类（命中 {3}）",
+            // 4.2.72：整句模板走 L10n.T（语序随语言变，别只译片段）
+            UguiKit.SetText(_summary, string.Format(
+                L10n.T("共 {0} 类 · {1} 个 · 已选 {2} 类（命中 {3}）",
+                       "{0} types · {1} items · {2} selected ({3} hit)"),
                 types, total, _selected.Count, hitSel));
         }
 
@@ -1114,12 +1161,15 @@ namespace DSPBlueprintOffset
             Color accent = new Color(0.85f, 0.45f, 0.10f, 0.97f);
             if (_demolishRunning)
             {
-                UguiKit.SetText(_btnDemolishLabel, "拆除中…");
+                UguiKit.SetText(_btnDemolishLabel, L10n.T("拆除中…", "Demolishing…"));
                 if (_btnDemolish != null) _btnDemolish.interactable = false;
                 if (_btnDemolishImg != null) _btnDemolishImg.color = DimColor(accent);
                 return;
             }
-            UguiKit.SetText(_btnDemolishLabel, IsFullSelection() ? "全拆星球 (" + _selected.Count + "类)" : "拆除所选 (" + _selected.Count + ")");
+            // 4.2.72：全拆/筛选两种按钮文案都走 L10n.T（数字与单位后缀分开译，避免语序错）
+            UguiKit.SetText(_btnDemolishLabel, IsFullSelection()
+                ? L10n.T("全拆星球 (", "Demolish planet (") + _selected.Count + L10n.T("类)", " types)")
+                : L10n.T("拆除所选 (", "Demolish selected (") + _selected.Count + ")");
             if (_btnDemolish != null) _btnDemolish.interactable = true;
             if (_btnDemolishImg != null) _btnDemolishImg.color = accent;
         }

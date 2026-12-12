@@ -143,11 +143,21 @@ namespace DSPBlueprintOffset
         /// <summary>功能开关（工具箱开关行 / cfg 共用）。</summary>
         internal static bool GetEnable()
         {
+            // 4.2.72：休眠态必须对外显示“关”。之前 _sleep 时仍返回 _on（cfg 里 Enable 可能是 true），
+            // 开关行长期显示“已开启”而 Tick 第一行就 return —— 半开半关，用户点了毫无响应也无解释。
+            if (_sleep) { return false; }
             return _on;
         }
 
         internal static void SetEnable(bool v)
         {
+            if (_sleep && v)
+            {
+                // 独立版接管期间不允许把工具箱的开关写成“开”（否则卸载独立版后会莫名自行启用）
+                Notify(L10n.T("检测到独立版 AutoFogPen，内置自动农场已休眠（关闭其一即可）",
+                              "Standalone AutoFogPen detected; built-in farm stays asleep"));
+                return;
+            }
             _on = v;
             try
             {
@@ -223,6 +233,10 @@ namespace DSPBlueprintOffset
                 if (pdSt != null && pdSt.factory != null)
                 {
                     PlanetFactory pfSt = pdSt.factory;
+                    // 4.2.72：先把门状态绑到「当前星球」上——换星球/读档一律复位，
+                    // 否则新星球会继承上一颗星球的门时间戳与 int.MaxValue 关闭态（功能静默不跑）。
+                    AutoFogPenRanchBuilder.ResetRepairGatesForPlanet(pdSt.id);
+
                     int sigNow = pfSt.entityCursor * 1000003 + pfSt.prebuildCursor;
                     if (sigNow != AutoFogPenRanchBuilder._storageSigLast)
                     {
@@ -277,7 +291,23 @@ namespace DSPBlueprintOffset
                     }
                 }
             }
-            catch { }
+            catch (Exception exSt)
+            {
+                // 4.2.72：这轮曾用空 catch 吞掉——异常时帧门已写、整轮静默丢失且不留痕迹，
+                // 玩家侧表现为“后台修复轮假装收敛”。现在计数 + 限频 Error 日志，超限停轮（场景变化会重开）。
+                if (AutoFogPenRanchBuilder._storageRecoveries < 3)
+                {
+                    AutoFogPenRanchBuilder._storageRecoveries++;
+                    BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] 后台修复轮异常（" + AutoFogPenRanchBuilder._storageRecoveries + "/3）：" + exSt.GetType().Name + " " + exSt.Message);
+                    AutoFogPenRanchBuilder._storageSigLast = -1;      // 下一帧重新采签名，别让坏状态把门卡死
+                    AutoFogPenRanchBuilder._storageFrameGate = UnityEngine.Time.frameCount;
+                }
+                else if (AutoFogPenRanchBuilder._storageGateInterval != int.MaxValue)
+                {
+                    AutoFogPenRanchBuilder._storageGateInterval = int.MaxValue;
+                    BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] 后台修复轮连续异常 3 次，已停轮（新建/拆除会让场景签名变化并自动重开）。");
+                }
+            }
 
             try
             {
@@ -291,11 +321,12 @@ namespace DSPBlueprintOffset
             catch (Exception ex)
             {
                 _consecutiveErrors++;
-                BlueprintOffsetPlugin.LogToolboxWarning("[自动圈养黑雾] Tick 异常（" + _consecutiveErrors + "/5）：" + ex.Message);
+                // 4.2.72：自动停用是致命状态，必须不受 cfg「写日志」闸门影响（Error 通道）
+                BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] Tick 异常（" + _consecutiveErrors + "/5）：" + ex.GetType().Name + " " + ex.Message);
                 if (_consecutiveErrors >= 5)
                 {
                     _disabled = true;
-                    BlueprintOffsetPlugin.LogToolboxWarning("[自动圈养黑雾] 连续异常 5 次，本次会话自动停用。");
+                    BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] 连续异常 5 次，本次会话自动停用（重新打开开关可解除）。");
                 }
             }
         }
@@ -314,7 +345,6 @@ namespace DSPBlueprintOffset
                 inst._showWindow = true;
                 inst._uiTab = 3;   // 第 4 页：自动农场
             }
-            _collectUiOpen = false;   // 4.2.53：独立收集小窗已废弃，确保不再弹出
         }
 
         /// <summary>4.2.52 遗留入口（保持兼容）：等价于 OpenFarmPage。</summary>
@@ -335,19 +365,16 @@ namespace DSPBlueprintOffset
         internal const int ModePlsAll = 1;               // 配送器全物品收集
         internal const int ModeTowerAll = 2;             // 小塔全物品收集
         internal const int ModeTowerFog6 = 3;            // 小塔只收集黑雾6材料
-        private static bool _collectUiOpen;              // 弹窗显隐（快捷键切换）
-        private static bool _collectWinPlaced;
-        private static bool _collectGuiBroken;           // OnGUI 异常熔断（异常即停画，防刷屏）
-        private static Rect _collectWinRect;
-        private static readonly Vector2 CollectWinSize = new Vector2(360f, 250f);
+        // 4.2.72：此处原有 _collectUiOpen / _collectWinPlaced / _collectGuiBroken / _collectWinRect /
+        // CollectWinSize 五个字段。独立收集小窗在 4.2.53 并入主窗口第 4 页后，它们只剩「被赋值、
+        // 永不被读」的死状态（CS0414/CS0169）。删除以免后人误以为还存在一条独立的窗口状态机。
 
         /// <summary>4.2.53 已废弃：收集模式独立小窗（IMGUI 路径）——功能并入主窗口第 4 页「自动农场」。保留空壳防外部调用点 NRE。</summary>
         internal static void OnGUIWindow()
         {
-            _collectUiOpen = false;   // 永不再弹独立小窗
-            return;
+            // 4.2.53 起独立小窗已并入主窗口第 4 页；此空壳仅防旧外部调用点 NRE。
         }
-        private static void DrawCollectWindow(int id) { _collectUiOpen = false; }   // 已废弃
+        private static void DrawCollectWindow(int id) { }   // 已废弃（4.2.53 并入主窗口农场页）
 
         #region UGUI 收集模式窗口（4.2.53 已废弃 → 并入主窗口第 4 页「自动农场」）
 
@@ -442,6 +469,24 @@ namespace DSPBlueprintOffset
             return tex;
         }
 
+        /// <summary>4.2.72 释放农场缩略图缓存：Texture2D 是 Unity 原生对象，不受 GC 管理，static 数组缓存会随模组重载泄漏显存。</summary>
+        internal static void DestroyFarmThumbs()
+        {
+            Texture2D[] arr = _farmThumbs;
+            if (arr == null) return;
+            // 4.2.72：逐个判空后 Destroy（已销毁/未生成的槽位跳过）；只在插件 OnDestroy 或主线程调用（Destroy 需主线程）
+            for (int i = 0; i < arr.Length; i++)
+            {
+                if (arr[i] != null)
+                {
+                    UnityEngine.Object.Destroy(arr[i]);
+                    arr[i] = null;
+                }
+            }
+            // 4.2.72：置 null 而不是保留空数组——下次 FarmThumbTex 若被调用会按需重建，不会引用已销毁对象
+            _farmThumbs = null;
+        }
+
         private static void FillRect(Texture2D tex, int x, int y, int w, int h, Color c)
         {
             for (int j = 0; j < h; j++)
@@ -457,7 +502,6 @@ namespace DSPBlueprintOffset
         /// <summary>按收集模式执行摆放：防御环始终摆放，收集建筑按模式由烘焙布局追加（4.2.0；4.2.53 起由主窗口农场页调用）。</summary>
         internal static void ExecuteCollectMode(int mode)
         {
-            _collectUiOpen = false;
             GameData game = GameMain.data;
             if (game == null || game.localPlanet == null)
             {
@@ -470,7 +514,14 @@ namespace DSPBlueprintOffset
                 if (AutoFogPenRanchBuilder.BuildAll(game, mode))
                 {
                     _consecutiveErrors = 0;
-                    if (CfgCollectMode != null) { CfgCollectMode.Value = mode; }
+                    if (CfgCollectMode != null)
+                    {
+                        CfgCollectMode.Value = mode;
+                        // 4.2.72：cfg 为 SaveOnConfigSet=false，仅赋内存不落盘（重启后收集模式回退到 0）→ 此处显式写盘；
+                        // 失败只告警不打断摆放（建筑已建成，不能让保存异常冒泡影响后续流程）
+                        try { CfgCollectMode.ConfigFile.Save(); }
+                        catch (Exception exCm) { BlueprintOffsetPlugin.LogToolboxWarning("[自动圈养黑雾] 保存收集模式配置失败：" + exCm.Message); }
+                    }
                 }
                 else
                 {
@@ -697,7 +748,7 @@ namespace DSPBlueprintOffset
             // 4.2.26：existing/计数提到 skipDefense 分支外（收集环与收尾日志都要用）
             var existing = CollectEntityDirs(factory);
             int beaconEntityId = 0;
-            int built = 0, ghosted = 0;
+            int built = 0, ghosted = 0, failed = 0;
             // 4.2.32 双环根因修复（用户实测"按 1 次生成两个"）：BakedFullRing 整环蓝图自带
             // 完整防御段（40 激光塔 3002 + 25 感应塔 2201 + 1 信标 2401，共 66 座），阶段1 再摆
             // 一套 BakedRanchLayout = 两圈不同半径的防御塔叠加。修复：mode 1/2/3（整环收集）
@@ -748,8 +799,12 @@ namespace DSPBlueprintOffset
                     int entityId = Place(factory, player, planet, itemId, dir, rot, gs, minH);
                     if (entityId == 0)
                     {
-                        BlueprintOffsetPlugin.LogToolboxWarning("[自动圈养黑雾] 放置失败 itemId=" + itemId);
-                        return false;
+                        // 4.2.72：单点失败不许连坐——原来这里 return false 会让剩余点位全不摆、
+                        // 连 808 行的收集环整段跳过（玩家看到“某个塔没建，整个收集环消失”）。
+                        // 改为计数继续，最后按失败数决定返回值（有失败但成功>0 仍算成功，只写日志）。
+                        failed++;
+                        BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] 单点放置失败 itemId=" + itemId + "（继续摆其余点位）");
+                        continue;
                     }
                     if (entityId > 0)
                     {
@@ -765,17 +820,21 @@ namespace DSPBlueprintOffset
             }
 
             // 信标塔 Marker 设置——仅信标已实际建成时；虚影状态实体未生成，等建成后再按一次快捷键补配置即可
-            BlueprintOffsetPlugin.LogToolbox("[自动圈养黑雾] 阶段1 防御环完成：实建 " + built + "，虚影 " + ghosted + "。");
+            BlueprintOffsetPlugin.LogToolbox("[自动圈养黑雾] 阶段1 防御环完成：实建 " + built + "，虚影 " + ghosted + "，失败 " + failed + "。");
+            // 4.2.72：Marker 只是可视化标记（黑雾投放点显示/投影高度），配置失败不该阻断收集环摆放；
+            // 原来这里 return false 会让 808 行 PlaceCollectors 整段跳过 → 收集环一个虚影都不摆。
             if (AutoFogPenFeature.CfgBeacon.Value && beaconEntityId > 0 && !ConfigureMarker(factory, beaconEntityId))
             {
-                BlueprintOffsetPlugin.LogToolboxWarning("[自动圈养黑雾] MarkerComponent 配置失败");
-                return false;
+                BlueprintOffsetPlugin.LogToolboxWarning("[自动圈养黑雾] MarkerComponent 配置失败（不影响摆放，建成后再按一次快捷键可补配置）");
             }
             } // 4.2.26 skipDefense 结束
 
             // 收集建筑追加段（4.2.0）：按收集模式由烘焙蓝图布局追加（配送器/小塔 + 筛选设置）
             if (!PlaceCollectors(factory, player, planet, collectMode, minH, existing))
             {
+                // 4.2.72：收集环失败不再让整个调用“全盘回滚”到 false 之外什么都不说——
+                // 记 Error 便于排查，同时保留既有返回值语义（false = 有失败）
+                BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] 收集环摆放失败（收集模式 " + collectMode + "）。");
                 return false;
             }
 
@@ -804,8 +863,15 @@ namespace DSPBlueprintOffset
                 (collectMode == AutoFogPenFeature.ModeNone
                     ? "，独立防御环：40 激光塔 + 25 感应塔 + 1 信标"
                     : "，模块环模式：16 无带模块 + 阶段1防御环") +
-                "）；阶段1 实建 " + built + "，虚影 " + ghosted + "（背包缺料）。");
+                "）；阶段1 实建 " + built + "，虚影 " + ghosted + "，失败 " + failed + "（背包缺料）。");
             NotifyTip(tip);
+            // 4.2.72：全部点位都失败（既没实建也没虚影）→ 这轮确实什么也没做成，
+            // 必须返回 false，否则上层会把配置写进 cfg 并清零熔断计数，玩家以为建好了。
+            if (built == 0 && ghosted == 0 && failed > 0)
+            {
+                BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] 本轮全部点位放置失败（" + failed + " 个），未建成任何建筑。");
+                return false;
+            }
             return true;
         }
 
@@ -1010,91 +1076,7 @@ namespace DSPBlueprintOffset
                         continue;
                     }
                     // 4.2.31：删除 4.2.22 的 470 行 preview 逐条转储（每次摆放都刷屏，且根因已定位）。
-                    if (false) // 4.2.30 整环模式：458 建筑二分诊断停用（此前为 16 模块逐个定位 NRE 用）
-                    {
-                        BuildPreview[] fullPrev = null;
-                        BlueprintUtils.InitBuildPreviewByBPData(bp, ref fullPrev, 1);
-                        if (fullPrev != null && fullPrev.Length >= bp.buildings.Length)
-                        {
-                            int bisectFailN = -1;
-                            string bisectMsg = null;
-                            for (int n = 1; n <= fullPrev.Length; n++)
-                            {
-                                BlueprintData bp2 = ImportBlueprint(BakedCollectorRing.BpStrings[0]);
-                                BuildPreview[] sub = new BuildPreview[n];
-                                BlueprintUtils.InitBuildPreviewByBPData(bp2, ref fullPrev, 1);
-                                if (fullPrev == null || fullPrev.Length < n) { bisectFailN = n; bisectMsg = "InitBuildPreview 骨架不足"; break; }
-                                for (int i = 0; i < n; i++) sub[i] = fullPrev[i];
-                                for (int i = 0; i < n; i++)
-                                {
-                                    BuildPreview pv1 = sub[i];
-                                    if (pv1 == null) continue;
-                                    if (pv1.parameters == null) pv1.SetParameters(1, new int[] { 0 });
-                                    if (pv1.inputFromSlot < 0) pv1.inputFromSlot = 0;
-                                    if (pv1.inputToSlot < 0) pv1.inputToSlot = 0;
-                                    if (pv1.outputFromSlot < 0) pv1.outputFromSlot = 0;
-                                    if (pv1.outputToSlot < 0) pv1.outputToSlot = 0;
-                                    if (pv1.input != null && (pv1.input.desc == null || pv1.input.desc.slotPoses == null)) { pv1.input = null; pv1.inputFromSlot = 0; }
-                                    if (pv1.output != null && (pv1.output.desc == null || pv1.output.desc.slotPoses == null)) { pv1.output = null; pv1.outputToSlot = 0; }
-                                }
-                                byte[] reformData2 = null;
-                                // 4.2.25 根因修复：原版 IL_0BE4 无条件 ldelem 读取第 7 参数
-                                // （tropicGratBoxConditionInfo，IntVector4[]），null 即 NRE——这正是
-                                // 4.2.21 起全部游戏内崩溃的真因（桌面离线跑同一函数因走的是无参
-                                // 检查路径同样传 null 却不崩：桌面也是 null？不——桌面从未传 null）。
-                                // 游戏手动粘贴（DeterminePreviewsPrestage IL_01E6）传真实数组，
-                                // 全零=无条件。尺寸=buildings.length×dotsCursor。
-                                IntVector4[] gratCond2 = new IntVector4[bp2.buildings.Length];
-                                try
-                                {
-                                    BlueprintUtils.RefreshBuildPreview(planet, bp2, sub, ref reformData2,
-                                        false, dotsArr, 1, gratCond2, 0f, false, seg);
-                                    if (n % 5 == 0 || n == sub.Length)
-                                        BlueprintOffsetPlugin.LogToolbox("[自动圈养黑雾] 二分 n=" + n + "/" + sub.Length + " OK");
-                                }
-                                catch (Exception ex2)
-                                {
-                                    bisectFailN = n;
-                                    bisectMsg = ex2.GetType().Name + " " + ex2.Message + " | " +
-                                        (ex2.StackTrace != null ? ex2.StackTrace.Split('\n')[0].Trim() : "");
-                                    break;
-                                }
-                            }
-                            if (bisectFailN > 0)
-                            {
-                                StringBuilder sb2 = new StringBuilder(2048);
-                                sb2.Append("[自动圈养黑雾] 二分首次失败 n=").Append(bisectFailN)
-                                   .Append("（新增建筑#").Append(bisectFailN - 1).Append("）msg=").Append(bisectMsg).Append('\n');
-                                BlueprintData bp3 = ImportBlueprint(BakedCollectorRing.BpStrings[0]);
-                                BuildPreview[] dmp = null;
-                                BlueprintUtils.InitBuildPreviewByBPData(bp3, ref dmp, 1);
-                                if (dmp != null)
-                                {
-                                    for (int i = 0; i < dmp.Length; i++)
-                                    {
-                                        BuildPreview p = dmp[i];
-                                        if (p == null) { sb2.Append("  #").Append(i).Append(" null\n"); continue; }
-                                        sb2.Append("  #").Append(i).Append(" item=").Append(p.item != null ? p.item.ID : -1);
-                                        if (p.input != null)
-                                            sb2.Append(" in=").Append(p.input.item != null ? p.input.item.ID : -1)
-                                              .Append(" inSP=").Append(p.input.desc == null ? "n/a" : (p.input.desc.slotPoses == null ? "null" : p.input.desc.slotPoses.Length.ToString()))
-                                              .Append(" inPP=").Append(p.input.desc == null || p.input.desc.portPoses == null ? "null" : p.input.desc.portPoses.Length.ToString())
-                                              .Append(" inFrom=").Append(p.inputFromSlot);
-                                        else sb2.Append(" in=null");
-                                        if (p.output != null)
-                                            sb2.Append(" out=").Append(p.output.item != null ? p.output.item.ID : -1)
-                                              .Append(" outSP=").Append(p.output.desc == null ? "n/a" : (p.output.desc.slotPoses == null ? "null" : p.output.desc.slotPoses.Length.ToString()))
-                                              .Append(" outPP=").Append(p.output.desc == null || p.output.desc.portPoses == null ? "null" : p.output.desc.portPoses.Length.ToString())
-                                              .Append(" outTo=").Append(p.outputToSlot);
-                                        else sb2.Append(" out=null");
-                                        sb2.Append(" prm=").Append(p.parameters == null ? "null" : p.parameters.Length.ToString()).Append('\n');
-                                    }
-                                }
-                                BlueprintOffsetPlugin.LogToolboxWarning(sb2.ToString());
-                            }
-                            else BlueprintOffsetPlugin.LogToolbox("[自动圈养黑雾] 二分全部 OK——单模块可过，聚合后炸？");
-                        }
-                    }
+                    // 4.2.72：删除 4.2.30 的「整环二分诊断」死代码块（85 行，if(false) 包裹）。
                     // 4.2.25 根因修复：原版 IL_0BE4 逐建筑无条件读取第 7 参数 IntVector4[]（游戏侧
                     // _tropicGratBoxConditionInfo），传 null 必 NRE——4.2.21 起游戏内"任何子集都炸"
                     // 的真因。手动粘贴从不传 null（DeterminePreviewsPrestage IL_01E6–01FD 传
@@ -1452,6 +1434,14 @@ namespace DSPBlueprintOffset
             // 4.2.20：只要有建成/虚影成果就继续爪直连并返回成功；全无成果才算失败。
             if (built == 0 && ghosted == 0)
             {
+                // 4.2.72：先分清「全点位重合（环已存在）」和「真的失败」——原来只看 built/ghosted，
+                // 蓝图导入/官方骨架生成失败（failed>0）也走这里，结果打出“模块环已存在”并按成功
+                // 返回 true，上层随即把 CfgCollectMode 写进 cfg、清零熔断，玩家以为建好了（场上 0 建筑）。
+                if (failed > 0)
+                {
+                    BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] 模块环未建成：全部点位都失败/被跳过（failed=" + failed + "）。");
+                    return false;
+                }
                 // 4.2.31：整环已存在（全部点位重合）不是错误——记日志并返回成功，
                 // 否则连续按 5 次会误触熔断把功能停用（用户实测复现）。
                 // 4.2.47：环已存在≠无事可做——旧版本摆下的爪可能仍有单侧 510（objectConn
@@ -1532,7 +1522,9 @@ namespace DSPBlueprintOffset
                 FactorySystem fsGeo = factory.factorySystem;
                 if (fsGeo != null && fsGeo.inserterPool != null)
                 {
-                    for (int icIdx = 1; icIdx < fsGeo.inserterCursor; icIdx++)
+                    // 4.2.72：循环上界取 min(游标, 池长)——建造期游标可能领先于池扩容，裸取 inserterCursor 会越界。
+                    int icMax = Mathf.Min(fsGeo.inserterCursor, fsGeo.inserterPool.Length);
+                    for (int icIdx = 1; icIdx < icMax; icIdx++)
                     {
                         InserterComponent icGeo = fsGeo.inserterPool[icIdx];
                         if (icGeo.id != icIdx) continue;
@@ -1554,11 +1546,14 @@ namespace DSPBlueprintOffset
                         // 4.2.58 配送器全收集环的爪语义（蓝图实证 claw_gap_newA.py）：
                         // 100 只 pick=2101 采矿机 → insert=3009 配送站；28 只接 2002 带。
                         // 旧兜底 pick=最近站 / insert=只认带 → 4 只双端丢失的爪被指错方向永远修不上。
-                        int bestPick = 0; float bestPickD = 1600f; // 40m^2
-                        int bestPickBelt = 0; float bestPickBeltD = 1600f;
-                        int bestInsert = 0; float bestInsertD = 1600f;
-                        int bestInsertBelt = 0; float bestInsertBeltD = 1600f;
-                        int bestStationPick = 0; float bestStationPickD = 1600f;
+                        // 4.2.72 兜底半径收到文档声明的 20 m（sqrMagnitude 400）：原来是 1600f = 40 m，
+                        // 而整环 16 模块的相邻 3009 站中心距只有 ~29.5 m，40 m 会把断端爪直接接到
+                        // 隔壁模块的站/带上 → 货物跨模块串流，比留 0 更难排查（也违背“绝不覆盖已授权目标”）。
+                        int bestPick = 0; float bestPickD = 400f; // 20m^2
+                        int bestPickBelt = 0; float bestPickBeltD = 400f;
+                        int bestInsert = 0; float bestInsertD = 400f;
+                        int bestInsertBelt = 0; float bestInsertBeltD = 400f;
+                        int bestStationPick = 0; float bestStationPickD = 400f;
                         for (int ent2 = 1; ent2 < factory.entityCursor; ent2++)
                         {
                             EntityData ed2 = factory.entityPool[ent2];
@@ -1602,12 +1597,37 @@ namespace DSPBlueprintOffset
         /// <summary>4.2.60 储物链修复轮状态（Tick 每 300 帧一查，独立于爪修复轮）。</summary>
         internal static int _storageFrameGate = 0;
 
+        /// <summary>4.2.72：后台修复轮连续异常次数（异常不再被空 catch 吞掉，超限自动停轮并写 Error 日志）。</summary>
+        internal static int _storageRecoveries = 0;
+
         /// <summary>4.2.70 用户验收后关闭：连续 6 轮零修复且无虚影 → int.MaxValue（彻底关闭，帧门永不再过）；
         /// 实体/虚影数量任一变化（新建/拆除/虚影补货）→ 自动重开 300 快档；建造未完（仍有虚影）只降到 1800 节能档。
         /// 签名=entityCursor*1000003+prebuildCursor，检测在帧门之外，关闭状态也能触发重开。</summary>
         internal static int _storageGateInterval = 300;
         internal static int _storageRoundsIdle = 0;
         internal static int _storageSigLast = -1;
+
+        /// <summary>4.2.72 星球维度：后台修复轮的静态门状态必须绑定“当前是哪颗星球的工厂”。
+        /// 之前只有 int 游标签名、没有星球标识，换星球/读档后：
+        /// ① 新工厂游标恰好等于旧签名 → 认为“没场景变化”，而 _storageGateInterval 仍是上个存档收敛后的
+        ///    int.MaxValue → 本存档内后台修复彻底不跑；② 上一颗星球的门时间戳会拖住新星球的首轮修复。
+        /// 这里统一记星球 id，星球一变就把整套门状态复位。</summary>
+        internal static int _storagePlanetId = -1;
+
+        /// <summary>4.2.72：星球切换/读档 → 复位后台修复轮的全部门状态（签名、帧门、档位、心跳、配送器节流表）。</summary>
+        internal static void ResetRepairGatesForPlanet(int planetId)
+        {
+            if (_storagePlanetId == planetId) { return; }
+            _storagePlanetId = planetId;
+            _storageFrameGate = 0;
+            _storageGateInterval = 300;
+            _storageRoundsIdle = 0;
+            _storageSigLast = -1;
+            _dispHbFrame = 0;
+            _storageRecoveries = 0;
+            _lastDispTrafficRefresh.Clear();   // 实体 id 会跨星球/销毁被复用，旧时间戳会把新配送器节流到 30s~10min
+            _lastDispNoPairRetry.Clear();
+        }
 
         /// <summary>4.2.60 战场分析基站→储物箱链修复（用户实测：基站上的大型储物箱无法从基站传入）。
         /// 官方机制（dump IL 实证）：玩家把储物箱摆到基站上时 BuildTool 吸附产生 objectConn
@@ -1918,6 +1938,10 @@ namespace DSPBlueprintOffset
                     // ---- ② 配送器侧：slot0 指向箱且 dc.storageId 断绑 ----
                     if (ed.dispenserId > 0 && ed.protoId == 2107)
                     {
+                        // 4.2.72：同方法 ① 分支校验了 dispMax，这里漏了——存档回滚/池重排后
+                        // entityPool 残留的 dispenserId 可能超过池长，裸索引会抛 IndexOutOfRange，
+                        // 被外层 catch 吞掉后整轮 A/B/C 修复全部中止。
+                        if (ed.dispenserId >= pt.dispenserPool.Length) continue;
                         DispenserComponent dcS = pt.dispenserPool[ed.dispenserId];
                         if (dcS == null || dcS.id != ed.dispenserId) continue;
                         bool otherOut2;
@@ -2024,6 +2048,8 @@ namespace DSPBlueprintOffset
         {
             _suspendedPatches = null;
             if (target == null) return;
+            // 4.2.72：本次真正卸掉成功的 owner 列表（异常时用它精确回滚）
+            var done = new List<KeyValuePair<string, List<KeyValuePair<HarmonyLib.HarmonyPatchType, System.Reflection.MethodInfo>>>>();
             try
             {
                 HarmonyLib.Patches info = HarmonyLib.Harmony.GetPatchInfo(target);
@@ -2064,8 +2090,20 @@ namespace DSPBlueprintOffset
                 foreach (var kv in suspend)
                 {
                     var h = new HarmonyLib.Harmony(kv.Key);
-                    foreach (var pt in kv.Value)
-                        h.Unpatch(target, pt.Key, kv.Key);
+                    try
+                    {
+                        foreach (var pt in kv.Value)
+                            h.Unpatch(target, pt.Key, kv.Key);
+                        done.Add(kv);            // 4.2.72：卸一个记一个（原来最后才赋登记表，
+                                                 // 中途抛异常会让“已卸掉的补丁”失去登记、永不恢复）
+                    }
+                    catch (Exception exOne)
+                    {
+                        BlueprintOffsetPlugin.LogToolboxError(tag + " 挂起第三方补丁 " + kv.Key + " 失败，回滚已卸部分：" + exOne.Message);
+                        RestorePatchList(target, done, tag);   // 回滚：把已经真卸掉的立刻装回去
+                        _suspendedPatches = null;
+                        return;
+                    }
                 }
                 _suspendedPatches = suspend;
                 HarmonyLib.Patches after = HarmonyLib.Harmony.GetPatchInfo(target);
@@ -2085,6 +2123,14 @@ namespace DSPBlueprintOffset
         {
             var restore = _suspendedPatches;
             _suspendedPatches = null;
+            if (restore == null || target == null) return;
+            RestorePatchList(target, restore, tag);
+        }
+
+        /// <summary>4.2.72：按登记表把第三方补丁装回（恢复与“卸失败后的回滚”共用同一实现）。</summary>
+        private static void RestorePatchList(System.Reflection.MethodInfo target,
+            List<KeyValuePair<string, List<KeyValuePair<HarmonyLib.HarmonyPatchType, System.Reflection.MethodInfo>>>> restore, string tag)
+        {
             if (restore == null || target == null) return;
             foreach (var kv in restore)
             {
@@ -2386,11 +2432,13 @@ namespace DSPBlueprintOffset
                     if (oe.stationId <= 0 || oe.stationId >= spool.Length) continue;
                     StationComponent sc = spool[oe.stationId];
                     if (sc == null || sc.slots == null || oslot < 0 || oslot >= sc.slots.Length) continue;
-                    var s = sc.slots[oslot];
-                    if (s.beltId == e.beltId) continue;
-                    s.beltId = e.beltId;
-                    s.dir = bOut ? (IODir)2 : (IODir)1; // 带 bOut=输出→站槽 Input(2)；反向→Output(1)
-                    s.counter = 0;
+                    // 4.2.72：SlotData 是值类型（游戏 IL 里是 ldelema SlotData），拷到局部变量再改字段
+                    // 只改副本、数组纹丝不动——原来就是这样：repaired++ 恒增、日志说“补绑了 N 个”，
+                    // 材料依旧进不了塔。必须直接写数组元素（同文件 1348 行 sSt.slots[i].beltId 的写法）。
+                    if (sc.slots[oslot].beltId == e.beltId) continue;
+                    sc.slots[oslot].beltId = e.beltId;
+                    sc.slots[oslot].dir = bOut ? (IODir)2 : (IODir)1; // 带 bOut=输出→站槽 Input(2)；反向→Output(1)
+                    sc.slots[oslot].counter = 0;
                     repaired++;
                 }
             }
@@ -2411,6 +2459,10 @@ namespace DSPBlueprintOffset
                 if (hasUnbound) unbStations.Add(eid);
             }
             int unboundBefore = unbStations.Count == 0 ? 0 : CountUnboundSlots(factory, spool);
+            // 4.2.72：这条 12m 邻域重扫每 5s 会跑一遍（O(未绑站 × 全厂带)），原来异常被空 catch
+            // 静默丢弃且无退避——存在长期绑不上的槽时，每 5s 对每条邻域带抛一次异常、日志里查不到人。
+            // 现在限频记 Error（每次调用最多一条，不刷屏），并统计成功/失败数。
+            int obErrLogged = 0;
             foreach (int stEid in unbStations)
             {
                 Vector3 cp = factory.entityPool[stEid].pos;
@@ -2419,7 +2471,15 @@ namespace DSPBlueprintOffset
                     EntityData be = factory.entityPool[beid];
                     if (be.beltId <= 0) continue;
                     if ((be.pos - cp).sqrMagnitude > 12f * 12f) continue;
-                    try { factory.OnBeltBuilt(beid); } catch (Exception) { }
+                    try { factory.OnBeltBuilt(beid); }
+                    catch (Exception exOb)
+                    {
+                        if (obErrLogged < 1)
+                        {
+                            obErrLogged++;
+                            BlueprintOffsetPlugin.LogToolboxError("[自动圈养黑雾] 小塔槽位重扫 OnBeltBuilt 异常（站实体 " + stEid + "、带实体 " + beid + "）：" + exOb.GetType().Name + " " + exOb.Message);
+                        }
+                    }
                 }
             }
             int unboundAfter = CountUnboundSlots(factory, spool);

@@ -43,7 +43,8 @@ namespace DSPBlueprintOffset
         private static KeyCode[] _mods = new KeyCode[] { KeyCode.LeftControl, KeyCode.LeftShift };
 
         private static GiantMinerPlacementJob _job;
-        private static System.Diagnostics.Stopwatch _tipSw; // 进度气泡刷新计时
+        private static System.Diagnostics.Stopwatch _tipSw;  // 进度气泡刷新计时（5s）
+        private static System.Diagnostics.Stopwatch _beatSw; // 4.2.72 心跳日志计时（2s，独立于气泡）
         private static bool _logOnce;
 
         /// <summary>绑定 cfg（由 BlueprintOffsetPlugin.Awake 调用，config = DSPBlueprintOffset.cfg）。</summary>
@@ -183,6 +184,9 @@ namespace DSPBlueprintOffset
                     ShowTip(job.Result);
                     BlueprintOffsetPlugin.LogToolbox("布局结束: " + job.Result);
                 }
+                // 4.2.72：气泡（5s）与心跳（2s）原来共用一个 _tipSw、各自 Restart —— 心跳每约 2 秒
+                // 就把 elapsed 清零，5 秒阈值永远达不到，进度气泡从首次之后成为死分支（长簇
+                // 布局十几秒画面不动，玩家以为卡死）。拆成两个独立计时器。
                 else if (_tipSw == null || (_tipSw.Elapsed.TotalMilliseconds > 5000 && job.WorksetCount > 0))
                 {
                     // 进度气泡每 5 秒刷新（UIRealtimeTip 6 秒消失，长簇期间不再显得“没反应”）
@@ -192,10 +196,10 @@ namespace DSPBlueprintOffset
                         "规划中 " + c + "/" + job.WorksetCount + " 簇，已摆 " + job.PlacedCount + " 台…",
                         "Planning " + c + "/" + job.WorksetCount + " clusters, " + job.PlacedCount + " placed…"));
                 }
-                if (_tipSw == null || _tipSw.Elapsed.TotalMilliseconds > 2000)
+                if (_beatSw == null || _beatSw.Elapsed.TotalMilliseconds > 2000)
                 {
                     // 心跳日志（每 2 秒）：用于区分“任务在慢速推进”与“冻结在某一步”
-                    if (_tipSw == null) _tipSw = Stopwatch.StartNew(); else _tipSw.Restart();
+                    if (_beatSw == null) _beatSw = Stopwatch.StartNew(); else _beatSw.Restart();
                     BlueprintOffsetPlugin.LogToolbox($"[心跳] 阶段={job.PhaseName} 簇={job.ClusterIdx + 1}/{job.WorksetCount} 已摆={job.PlacedCount} 簇耗时={job.ClusterElapsedMs}ms");
                     // 摆放会话期间每 2 秒统一一次速度：覆盖“本轮虚影在本会话内建成”的默认 300%
                     NormalizeMiningSpeeds(job.Planet);

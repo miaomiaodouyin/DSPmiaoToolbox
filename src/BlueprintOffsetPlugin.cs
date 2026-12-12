@@ -156,6 +156,30 @@ namespace DSPBlueprintOffset
         private static readonly GUILayoutOption[] NoOpt = Array.Empty<GUILayoutOption>();
         private GUILayoutOption[] _optH26, _optH30, _optW150H24, _optW100H24, _optW48H24, _optW90, _optWField;
         private GUILayoutOption[] _optWLabel32, _optWField92, _optWLabel64, _optWField120, _optWLabel130, _optWLabelWide;
+        private GUILayoutOption[] _optW456H188, _optW456H26;   // 农场页：缩略图 456×188、模式按钮 456×26（随界面缩放）
+
+        // 农场页（页签 3）的事件期缓存：IMGUI 每次事件（重绘 + 每帧多次 Layout/Repaint）都会重走
+        // OnGUI，旧实现在这里 new GUIStyle + new string[4] + new Color[4]，滚轮/鼠标移动一次就
+        // 产生 4 个 L10n.T 拼接串 + 一套 GUIStyle，是主窗口最大的常驻 GC 源之一（4.2.72）。
+        private static GUIStyle _farmWarnStyle;
+        private static int _farmWarnStyleKey = -1;
+        private static string[] _farmLabels;
+        private static bool _farmLabelsZh = true;
+        private static readonly Color[] FarmModeColors =
+        {
+            new Color(0.55f, 0.55f, 0.60f), new Color(0.34f, 0.60f, 0.85f),
+            new Color(0.41f, 0.75f, 0.47f), new Color(0.85f, 0.62f, 0.38f)
+        };
+
+        // 戴森球页「层」选择网格的文案缓存（4.2.72）：层数 + 占用位图变化才重建
+        private static string[] _orbitLayerNames;
+        private static int _orbitLayerMax = -1;
+        private static uint _orbitLayerMask;
+
+        // UGUI 复用的 Sprite 包装（4.2.72）：底图归 UguiKit 纹理缓存 / AutoFogPenFeature 缩略图缓存，
+        // 这里只持有 Sprite 包装并在 OnDestroy 一次性销毁，避免每次重建窗口都漏一批 Sprite。
+        private static UnityEngine.Sprite _ugPillSpr;
+        private static UnityEngine.Sprite[] _ugThumbSprs;
 
         // ---------------- 蓝图状态 ----------------
         private BlueprintData _bp;          // 当前工作蓝图（已带处理结果）
@@ -365,6 +389,7 @@ namespace DSPBlueprintOffset
                     }
                     AbnormalityGuard.Init(_pluginConfig);        // 屏蔽官方异常统计检查（隐藏功能，cfg 屏蔽异常检查/Enabled）
                     DispenserNreShield.TryInstall(_harmony, _pluginConfig);   // 补货器空引用护盾（SampleAndHoldSim×Nebula 组合兜底，3.6.19）
+                    NebulaWreckageRespawnShield.TryInstall(_harmony, _pluginConfig);   // Nebula 死亡重生空引用护盾（Nebula 0.9.x 重生 prefix 不判空兜底，3.6.20）
                     Logger.LogInfo("BuildFeatures：配置绑定完成（无碰撞摆放快捷键=" + BuildFeatures.GetHotkeyText(0) +
                                    "，隐藏建筑模型快捷键=" + BuildFeatures.GetHotkeyText(1) + "）。");
                     if (_harmony != null)
@@ -718,6 +743,15 @@ namespace DSPBlueprintOffset
             try { if (Instance != null) { Instance.Logger.LogWarning(message); } } catch { }
         }
 
+        /// <summary>
+        /// 错误日志：不受 cfg「写日志」闸门影响（Error 必写，否则致命失败会静默无痕，
+        /// 例如筛选删除窗口创建失败 → 窗口永远打不开，日志里却什么都没有）。
+        /// </summary>
+        internal static void LogToolboxError(string message)
+        {
+            try { if (Instance != null) { Instance.Logger.LogError(message); } } catch { }
+        }
+
         /// <summary>日志开关（cfg「界面 写日志」，默认关；Error 不受此开关影响）。</summary>
         internal static ConfigEntry<bool> CfgEnableLog;
 
@@ -833,12 +867,38 @@ namespace DSPBlueprintOffset
 
         void OnDestroy()
         {
+            try { SaveQuiet(); } catch { }   // 4.3.4：退出时刷盘并镜像备份，防止未落盘的设置丢失
             try { BPTropicFree.ModConfig.Save(); } catch { }
             try { if (_harmony != null) _harmony.UnpatchSelf(); } catch { }
             try { if (_opaqueBg != null) UnityEngine.Object.Destroy(_opaqueBg); } catch { }
             try { if (_titleBandTex != null) UnityEngine.Object.Destroy(_titleBandTex); } catch { }
             try { if (_headerTex != null) UnityEngine.Object.Destroy(_headerTex); } catch { }
             try { if (_ugRoot != null) { UnityEngine.Object.Destroy(_ugRoot.gameObject); _ugRoot = null; } } catch { } // UGUI 窗口随插件销毁，防重载模组后残留空 Canvas
+            // 4.2.72：先放掉本插件持有的 Sprite 包装，再回收 UguiKit 纹理缓存 / 农场缩略图纹理。
+            // 顺序要求：底图由缓存持有，Sprite 必须先销毁，否则 Destroy(纹理) 会留下指向已销毁
+            // 对象的 Sprite（Unity 会在下一次访问时报 "object has been destroyed"）。
+            try
+            {
+                foreach (KeyValuePair<int, UnityEngine.Sprite> kv in _ugBpBgs)
+                    if (kv.Value != null) UnityEngine.Object.Destroy(kv.Value);   // 底图归 UguiKit 缓存所有
+                _ugBpBgs.Clear();
+            }
+            catch { }
+            try { if (_ugPillSpr != null) { UnityEngine.Object.Destroy(_ugPillSpr); _ugPillSpr = null; } } catch { }
+            try
+            {
+                if (_ugThumbSprs != null)
+                {
+                    for (int i = 0; i < _ugThumbSprs.Length; i++)
+                        if (_ugThumbSprs[i] != null) UnityEngine.Object.Destroy(_ugThumbSprs[i]);
+                    _ugThumbSprs = null;
+                }
+            }
+            catch { }
+            try { UguiKit.ClearTextureCache(); } catch { }
+            try { AutoFogPenFeature.DestroyFarmThumbs(); } catch { }
+            _orbitLayerNames = null; _orbitLayerMax = -1; _orbitLayerMask = 0u;
+            _farmLabels = null; _farmWarnStyle = null; _farmWarnStyleKey = -1;
         }
 
         /// <summary>历史默认高度（1000 / 1200 / 1104 / 1288 / 1048 / 1096）：只用于把用户没改过的旧默认值平滑升级到当前默认值。</summary>
@@ -854,6 +914,8 @@ namespace DSPBlueprintOffset
             try
             {
                 if (_pluginConfig != null) _pluginConfig.Save();
+                // 4.3.4：保存后立刻镜像备份，避免刚改完就更新模组导致设置丢失
+                DSPMiaoToolbox.CfgMigrator.BackupPluginCfg(_configPath, NAME + ".cfg");
             }
             catch (Exception ex)
             {
@@ -874,6 +936,10 @@ namespace DSPBlueprintOffset
                 ConfigFile file = new ConfigFile(preferred, true);
                 file.SaveOnConfigSet = false;   // Bind 时不立刻写盘：写盘失败会抛异常，导致模组整体不加载
                 path = preferred;
+                // 4.3.4：立刻镜像一份到 BepInEx/config/<NAME>.cfg.bak
+                //        —— r2modman 更新/重装模组会删掉整个插件目录（配置跟着消失），
+                //        BepInEx/config 不在删除范围内，所以用那里的 .bak 做重启恢复。
+                DSPMiaoToolbox.CfgMigrator.BackupPluginCfg(preferred, NAME + ".cfg");
                 return file;
             }
             catch (Exception ex)
@@ -1302,6 +1368,9 @@ namespace DSPBlueprintOffset
             _optWField120 = new GUILayoutOption[] { GUILayout.Width(120f * s) };
             _optWLabel130 = new GUILayoutOption[] { GUILayout.Width(130f * s) };
             _optWLabelWide = new GUILayoutOption[] { GUILayout.Width(215f * s) };   // 长标签（如「指北针和当前星球实时耗电开关」）
+            // 4.2.72：农场页缩略图/按钮尺寸也随界面缩放（旧版 456×188 写死，小分辨率 + 大缩放时溢出窗口）
+            _optW456H188 = new GUILayoutOption[] { GUILayout.Width(456f * s), GUILayout.Height(188f * s) };
+            _optW456H26 = new GUILayoutOption[] { GUILayout.Width(456f * s), GUILayout.Height(26f * s) };
         }
 
         /// <summary>
@@ -1499,6 +1568,10 @@ namespace DSPBlueprintOffset
 
         private void Update()
         {
+            // 配置镜像（4.3.4）：插件目录 cfg 一变就抄一份到 BepInEx/config/<NAME>.cfg.bak，
+            // 这样即使 r2modman 更新模组清空插件目录，下次启动也能从备份把设置恢复回来。
+            DSPMiaoToolbox.CfgMigrator.TickBackup(_configPath, NAME + ".cfg");
+
             // 组合键顺序无关：每帧最先刷新全部注册快捷键的「凑齐」状态（功能侧轮询只读缓存边沿），
             // 这样打字门控/窗口关闭的功能也不会把旧状态带到几十帧后造成漏触发
             DSPMiaoToolbox.HotkeyHub.ComboTick();
@@ -1974,32 +2047,40 @@ namespace DSPBlueprintOffset
             {
             // ---------- 自动农场页（4.2.53c：红色警示 + 单列模式卡片，缩略图同宽 UI；m10884） ----------
             GUI.backgroundColor = Color.white;
-            GUIStyle warnStyle = new GUIStyle(GUI.skin.label);
-            warnStyle.normal.textColor = new Color(0.95f, 0.25f, 0.25f, 1f);
-            warnStyle.fontSize = 14;
-            warnStyle.fontStyle = FontStyle.Bold;
-            warnStyle.alignment = TextAnchor.MiddleCenter;
+            // 4.2.72：warnStyle / 四个模式标签原来每事件（每次 Layout/Repaint）new 一遍，
+            // 滚个滚轮就产出一套 GUIStyle + 8 次 L10n 检查，现改为静态缓存（字号/语言变化才重建）。
+            int warnKey = ScaledFont(GUI.skin.label, 14);
+            if (_farmWarnStyle == null || _farmWarnStyleKey != warnKey)
+            {
+                _farmWarnStyle = new GUIStyle(GUI.skin.label);
+                _farmWarnStyle.normal.textColor = new Color(0.95f, 0.25f, 0.25f, 1f);
+                _farmWarnStyle.fontSize = 14;
+                _farmWarnStyle.fontStyle = FontStyle.Bold;
+                _farmWarnStyle.alignment = TextAnchor.MiddleCenter;
+                _farmWarnStyleKey = warnKey;
+            }
+            // 语言热切换由 L10n.IsChinese 变化触发重建（每次一次 int 比较，无分配）
+            bool farmZh = L10n.IsChinese;
+            if (_farmLabels == null || _farmLabelsZh != farmZh)
+            {
+                _farmLabelsZh = farmZh;
+                _farmLabels = new string[]
+                {
+                    L10n.T("① 无收集（只摆防御环）", "① None (defense ring only)"),
+                    L10n.T("② 配送器全物品收集", "② Distributor: collect all items"),
+                    L10n.T("③ 小塔全物品收集", "③ Small tower: collect all items"),
+                    L10n.T("④ 小塔只收集黑雾6材料", "④ Small tower: fog materials only (6)")
+                };
+            }
             GUILayout.Label(L10n.T("根据机甲站位生成自动黑雾农场，注意机甲站位！",
-                "Farm is generated at YOUR MECH position — mind where you stand!"), warnStyle, Array.Empty<GUILayoutOption>());
-            string[] farmLabels =
-            {
-                L10n.T("① 无收集（只摆防御环）", "① None (defense ring only)"),
-                L10n.T("② 配送器全物品收集", "② Distributor: collect all items"),
-                L10n.T("③ 小塔全物品收集", "③ Small tower: collect all items"),
-                L10n.T("④ 小塔只收集黑雾6材料", "④ Small tower: fog materials only (6)")
-            };
-            Color[] farmCols =
-            {
-                new Color(0.55f, 0.55f, 0.60f), new Color(0.34f, 0.60f, 0.85f),
-                new Color(0.41f, 0.75f, 0.47f), new Color(0.85f, 0.62f, 0.38f)
-            };
-            // 单列：从上往下 ①→④，缩略图缩放到窗口同宽（228×94 等比 → 456×188）
+                "Farm is generated at YOUR MECH position — mind where you stand!"), _farmWarnStyle, Array.Empty<GUILayoutOption>());
+            // 单列：从上往下 ①→④，缩略图与按钮同宽并随界面缩放（旧版 456×188 写死）
             for (int mode = 0; mode < 4; mode++)
             {
                 GUILayout.BeginVertical(Array.Empty<GUILayoutOption>());
-                GUILayout.Label(AutoFogPenFeature.FarmThumbTex(mode), GUILayout.Width(456f), GUILayout.Height(188f));
-                GUI.backgroundColor = farmCols[mode];
-                if (GUILayout.Button(farmLabels[mode], new GUILayoutOption[] { _optH26[0], GUILayout.Width(456f) }))
+                GUILayout.Label(AutoFogPenFeature.FarmThumbTex(mode), _optW456H188);
+                GUI.backgroundColor = FarmModeColors[mode];
+                if (GUILayout.Button(_farmLabels[mode], _optW456H26))
                 {
                     AutoFogPenFeature.ExecuteCollectMode(mode);
                 }
@@ -2320,10 +2401,21 @@ namespace DSPBlueprintOffset
                     case 1: // 戴森球生成
                     {
                         int maxL = oc.LayerMax;
-                        string[] layerNames = new string[maxL];
-                        for (int n = 1; n <= maxL; n++) layerNames[n - 1] = n + (oc.LayerOccupied(n) ? " ●" : "");
+                        // 4.2.72：旧实现每次事件（重绘 + 每次 Layout）都 new string[maxL] 并逐个拼
+                        // "层号 ●"（LayerMax 可达 15，一次最多 30 个临时串）→ 戴森球页滚动即持续 GC。
+                        // 改为静态缓存：仅当层数变化或「某层是否占用」位图变化时才重建。
+                        uint occMask = 0u;
+                        for (int n = 1; n <= maxL && n <= 32; n++) if (oc.LayerOccupied(n)) occMask |= (1u << (n - 1));
+                        if (_orbitLayerNames == null || _orbitLayerMax != maxL || _orbitLayerMask != occMask)
+                        {
+                            _orbitLayerMax = maxL;
+                            _orbitLayerMask = occMask;
+                            _orbitLayerNames = new string[maxL];
+                            for (int n = 1; n <= maxL; n++)
+                                _orbitLayerNames[n - 1] = (occMask & (1u << (n - 1))) != 0 ? n + " ●" : n.ToString(CultureInfo.InvariantCulture);
+                        }
                         int drawSel = Mathf.Clamp(oc.SphereLayerSel - 1, 0, maxL - 1);
-                        int picked = GUILayout.SelectionGrid(drawSel, layerNames, 5, GUI.skin.button);
+                        int picked = GUILayout.SelectionGrid(drawSel, _orbitLayerNames, 5, GUI.skin.button);
                         if (picked + 1 != oc.SphereLayerSel) oc.SphereLayerSel = picked + 1;   // 0=未选在网格里表达不了，点击即选中
                         GUILayout.Label(oc.SphereInfoText() ?? L10n.T(
                             "当前恒星还没有戴森球数据——选好层级直接点下方按钮即可（首次粘贴会自动创建戴森球数据）。",
@@ -2775,6 +2867,10 @@ namespace DSPBlueprintOffset
         private static List<Func<bool>> _ugToggleGets;           // 与 _ugToggles 一一对应的 cfg 取值
         private static List<UnityEngine.UI.Toggle> _ugSegs;      // 全部互斥选择组的 Toggle（平铺）
         private static List<Func<int>> _ugSegGets;               // 与 _ugSegs 一一对应的取值委托
+        // 4.2.72：与 _ugSegs 一一对应的「选项下标」。旧实现用 UguiSegIndexOf(i) 解析 Toggle 名字
+        // "sg<y>_<i>"（Substring + int.TryParse）判选中，每帧 × 全部段选择项 = 每帧数十次
+        // Substring 分配 + 解析，是对 FG 热路径最重的一处无谓 GC；下标在构建时就知道，直接记下来。
+        private static List<int> _ugSegIdx;
         private static Text[] _ugHkTexts;              // 每行热键文本（等待按键时显示“按任意键…”）
         private static UnityEngine.UI.InputField _ugDragLimit;   // 蓝图拖拽复制上限输入框
         private static int _ugHkKey = -1;              // 已建热键行数（HotkeyHub.Entries 数量变化才重建页签 1）
@@ -2799,8 +2895,14 @@ namespace DSPBlueprintOffset
             if (canvas == null) return;
             Font f = UguiHost.Font;
             Color bgCol = Color.white;   // 蓝图纹理自带颜色（m19401 用户：主窗口背景改成 R2 图标同款蓝图风）
-            UnityEngine.Sprite pill = UguiKit.SpriteFrom(
-                UguiKit.GenRounded(32, 32, 8f, Color.white, Color.clear, 0f), new Vector4(8f, 8f, 8f, 8f));
+            // 4.2.72：pill Sprite 原来每次重建窗口都新包一个，旧的不销毁 → 反复开关/改缩放即累积
+            // Sprite 对象；底图已由 UguiKit 纹理缓存持有，这里只需复用同一个 Sprite 包装。
+            if (_ugPillSpr == null)
+            {
+                _ugPillSpr = UguiKit.SpriteFrom(
+                    UguiKit.GenRounded(32, 32, 8f, Color.white, Color.clear, 0f), new Vector4(8f, 8f, 8f, 8f));
+            }
+            UnityEngine.Sprite pill = _ugPillSpr;
 
             if (!_ugBuilt)
             {
@@ -2869,6 +2971,7 @@ namespace DSPBlueprintOffset
             if (_ugToggleGets == null) _ugToggleGets = new List<Func<bool>>(16); else _ugToggleGets.Clear();
             if (_ugSegs == null) _ugSegs = new List<UnityEngine.UI.Toggle>(16); else _ugSegs.Clear();
             if (_ugSegGets == null) _ugSegGets = new List<Func<int>>(16); else _ugSegGets.Clear();
+            if (_ugSegIdx == null) _ugSegIdx = new List<int>(16); else _ugSegIdx.Clear();
             float h0, h1, hOrb;
             try { h0 = BuildUgTab0(f, pill); }
             catch (Exception ex)
@@ -2992,6 +3095,7 @@ namespace DSPBlueprintOffset
                 group.Add(tg);
                 _ugSegs.Add(tg);
                 _ugSegGets.Add(get);
+                _ugSegIdx.Add(idx);
             }
             return y + rows * 22f + 2f;
         }
@@ -3197,8 +3301,11 @@ namespace DSPBlueprintOffset
                 int mode = i;   // 闭包捕获局部副本（热路径无分配，仅构建期）
                 UguiKit.NewPill(c, "mode" + i, x, y, cardW, 28f, labels[i], 13, pill, cols[i], f,
                     () => AutoFogPenFeature.ExecuteCollectMode(mode));
-                UnityEngine.Sprite thumbSpr = UguiKit.SpriteFrom(AutoFogPenFeature.FarmThumbTex(mode), UnityEngine.Vector4.zero);
-                UguiKit.NewImage(c, "thumb" + i, x, y + 32f, cardW, thumbH, thumbSpr, Color.white,
+                // 4.2.72：4 张缩略图 Sprite 同样按 mode 复用（底图由 AutoFogPenFeature 缓存）
+                if (_ugThumbSprs == null) _ugThumbSprs = new UnityEngine.Sprite[4];
+                if (_ugThumbSprs[i] == null)
+                    _ugThumbSprs[i] = UguiKit.SpriteFrom(AutoFogPenFeature.FarmThumbTex(mode), UnityEngine.Vector4.zero);
+                UguiKit.NewImage(c, "thumb" + i, x, y + 32f, cardW, thumbH, _ugThumbSprs[i], Color.white,
                     UnityEngine.UI.Image.Type.Simple, false);
             }
 
@@ -3662,7 +3769,8 @@ namespace DSPBlueprintOffset
                 if (_ugSegs != null)
                 {
                     for (int i = 0; i < _ugSegs.Count && i < _ugSegGets.Count; i++)
-                        if (_ugSegs[i] != null) _ugSegs[i].SetIsOnWithoutNotify(_ugSegGets[i]() == UguiSegIndexOf(i));
+                        if (_ugSegs[i] != null)
+                            _ugSegs[i].SetIsOnWithoutNotify(_ugSegGets[i]() == (i < _ugSegIdx.Count ? _ugSegIdx[i] : -1));
                 }
 
                 // 热键行文本 + 等待按键状态
@@ -3707,6 +3815,7 @@ namespace DSPBlueprintOffset
                 _ugToggleGets = null;
                 _ugSegs = null;
                 _ugSegGets = null;
+                _ugSegIdx = null;
                 _ugHkTexts = null;
                 _ugDragLimit = null;
                 _ugHkEdit = null;
@@ -3720,17 +3829,8 @@ namespace DSPBlueprintOffset
             }
         }
 
-        /// <summary>互斥选择组里第 i 个全局 Toggle 属于哪一组、组内下标：按其父行名反查太绕，改为直接重算该组 get 值比较自身勾选值即可。
-        /// 实现：全局平铺时每个 Toggle 的同步目标就是它自己的 get 值 == 组内下标；用 Toggle 名字后缀还原组内下标。</summary>
-        private static int UguiSegIndexOf(int i)
-        {
-            UnityEngine.UI.Toggle tg = _ugSegs[i];
-            if (tg == null) return -1;
-            string n = tg.name;   // 形如 "sg<y>_<idx>"
-            int us = n.LastIndexOf('_');
-            int v;
-            return us >= 0 && int.TryParse(n.Substring(us + 1), out v) ? v : -1;
-        }
+        // 4.2.72：旧的 UguiSegIndexOf（解析 Toggle 名 "sg<y>_<idx>" 还原下标，每帧 Substring 分配）
+        // 已由构建期记录的 _ugSegIdx 取代，此处删除以免再被误用。
 
         /// <summary>热键行「修改/应用」按钮：未编辑=进入文本编辑；编辑中=提交（IMGUI 版同款纯文本交互）。</summary>
         private static void HkButtonClicked(int idx)
@@ -3948,7 +4048,14 @@ namespace DSPBlueprintOffset
             {
                 // 中途异常：回滚到偏移前，避免留下改了一半的数据与提示/计数不一致
                 RollbackBuildingOffsets(buildings, backup);
-                try { _bp.CheckBuildingData(); } catch { }
+                try { _bp.CheckBuildingData(); }
+                catch (Exception exCbd)
+                {
+                    // 4.2.72：这里原为空 catch —— 回滚后的索引整理失败会被完全吞掉，随后玩家
+                    // 继续在「结构已损坏」的蓝图数据上点写回/应用，症状（建筑消失、连接错位）
+                    // 与真正原因毫无关联。至少留一条带异常类型的日志。
+                    LogToolbox("[偏移回滚] CheckBuildingData 失败: " + exCbd.GetType().Name + " " + exCbd.Message);
+                }
                 _status = DSPBlueprintOffset.L10n.T("偏移异常：", "Offset error: ") + ex.Message;
             }
         }
@@ -5139,6 +5246,10 @@ namespace DSPBlueprintOffset
 
             for (int i = 0; i < buildings.Length; i++)
             {
+                // 4.2.72：BlueprintBuilding 是引用类型，蓝图数组里可能存在 null 槽（游戏侧删层、
+                // 导入失败都会留下空位），旧实现直接取 .localOffset_z 会 NRE —— 而 AllZInRange
+                // 的 4 个调用点都在 ApplyOffset/叠加/克隆/续接里，异常会连带回滚整次操作。
+                if (buildings[i] == null) continue;
                 float z = buildings[i].localOffset_z;
                 float z2 = buildings[i].localOffset_z2;
                 if (z > MinOffsetZ && z < MaxOffsetZ && z2 > MinOffsetZ && z2 < MaxOffsetZ) continue;
