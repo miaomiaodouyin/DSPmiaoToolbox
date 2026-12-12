@@ -124,6 +124,24 @@ namespace DSPBlueprintOffset
                 "允许输入的最大格数（正负同限），防止误输入离谱数值。原版 1 格 = 1.333333 米。");
 
             ParseHotkey();
+            UguiHost.OnFontRebuilt(OnSharedFontRebuilt);   // 4.3.5：语言切换/字体重建 → 缓存失效 + UGUI 窗口重建
+        }
+
+        /// <summary>4.3.5：共享字体重建/语言切换广播（UguiHost.OnFontRebuilt）。
+        /// IMGUI 文本缓存键不含语言，必须整体失效；UGUI 静态文字（标题/「高度」标签/「应 用」按钮）
+        /// 只在建窗时写一次，销毁窗口根让下一帧重建——否则语言切换后窗口停在旧语言
+        /// （动态行每帧 L10n.T 会跟随，静态行不跟随，出现混排）。</summary>
+        private static void OnSharedFontRebuilt()
+        {
+            InvalidateBeltHeightCache();
+            if (_ugRoot != null) { UnityEngine.Object.Destroy(_ugRoot.gameObject); _ugRoot = null; }
+            _ugBuilt = false;
+            _ugStatusText = null;
+            _ugUnitText = null;
+            _ugHintText = null;
+            _ugTailText = null;
+            _ugInput = null;
+            _ugSyncPending = true;   // 重建后把当前输入写回新控件（与开窗同路径）
         }
 
         /// <summary>解析快捷键（非法时退回默认 LeftAlt）。</summary>

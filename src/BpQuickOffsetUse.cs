@@ -66,6 +66,23 @@ namespace DSPBlueprintOffset
                 "与「悬浮传送带」上下文互斥（蓝图框选模式优先触发本功能）。" +
                 "键名用 KeyCode 枚举名、+ 分隔，示例：LeftAlt + V");
             ParseHotkey();
+            UguiHost.OnFontRebuilt(OnSharedFontRebuilt);   // 4.3.5：语言切换/字体重建 → UGUI 窗口重建
+        }
+
+        /// <summary>4.3.5：共享字体重建/语言切换广播（UguiHost.OnFontRebuilt）。
+        /// UGUI 静态文字（标题/轴标签/按钮）只在建窗时写一次，销毁窗口根让下一帧重建，
+        /// 否则语言切换后停在旧语言；动态行（已选建筑计数/状态）每帧 L10n.T 自动跟随。</summary>
+        private static void OnSharedFontRebuilt()
+        {
+            if (_ugRoot != null) { UnityEngine.Object.Destroy(_ugRoot.gameObject); _ugRoot = null; }
+            _ugBuilt = false;
+            _ugFields = null;
+            _ugCountText = null;
+            _ugStatusText = null;
+            _ugSegX = null;
+            _ugSegY = null;
+            _ugSegR = null;
+            _ugSyncPending = true;   // 重建后把当前字段值写回新控件（与开窗同路径）
         }
 
         internal static void ParseHotkey()

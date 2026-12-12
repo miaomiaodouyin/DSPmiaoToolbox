@@ -381,7 +381,7 @@ Label = "建造秒完成",
 
         /// <summary>
         /// 解析快捷键文本。成功返回 true 并输出主键 + 修饰键；
-        /// 失败（键名无法识别 / 没有主键 / 出现多个主键）返回 false。
+        /// 失败（键名无法识别 / 没有主键 / 出现多个主键 / 修饰键超过 4 个）返回 false。
         /// </summary>
         public static bool TryParse(string text, out KeyCode main, out KeyCode[] modifiers)
         {
@@ -448,6 +448,11 @@ Label = "建造秒完成",
                 mods.RemoveAt(mods.Count - 1);
             }
             if (mainKey == KeyCode.None) { return false; }
+
+            // 4.3.5：ComboHash 的指纹只编码前 4 个修饰键（见该方法注释）：超过 4 个会与
+            // 「同主键 + 前 4 修饰键」的组合撞指纹、共享按压状态（按 4 键组合连带触发 5 键功能）。
+            // 与「多个主键」同风格直接判无效，ComboTick 会记一次解析失败告警。
+            if (mods.Count > 4) { return false; }
 
             main = mainKey;
             modifiers = mods.ToArray();

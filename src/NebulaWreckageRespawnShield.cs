@@ -37,7 +37,12 @@ namespace DSPBlueprintOffset
         private static int _skipCount;
         private static bool _loggedOnce;
 
-        /// <summary>检测 Nebula 是否在场（按程序集名，大小写不敏感）。</summary>
+        /// <summary>检测 Nebula 是否在场（按程序集名前缀，大小写不敏感）。
+        /// 4.3.5：原来匹配 "NebulaMultiplayerMod" 子串——那是 r2modman 的包名，Nebula 实际
+        /// 程序集名是 NebulaModel / NebulaNetwork / NebulaPatcher / NebulaWorld，没有一个含
+        /// 该子串 → 检测恒 false，护盾从未挂载（4.3.4 的头条修复在生产中是死代码）。
+        /// 改为 "Nebula" 前缀：覆盖现有四个程序集及 NebulaAPI；护盾逻辑与原版等价且逐残骸
+        /// 判空，即使只装了 NebulaAPI 而误挂也无副作用。</summary>
         private static bool NebulaPresent()
         {
             try
@@ -48,7 +53,7 @@ namespace DSPBlueprintOffset
                     string n;
                     try { n = all[i].GetName().Name; } catch { continue; }
                     if (!string.IsNullOrEmpty(n) &&
-                        n.IndexOf("NebulaMultiplayerMod", StringComparison.OrdinalIgnoreCase) >= 0)
+                        n.StartsWith("Nebula", StringComparison.OrdinalIgnoreCase))
                         return true;
                 }
             }

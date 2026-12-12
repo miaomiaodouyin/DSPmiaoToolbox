@@ -665,7 +665,7 @@ namespace DSPBlueprintOffset
                     : L10n.T("正在拆除… {0}/{1}{2}", "Demolishing… {0}/{1}{2}");
                 UguiKit.SetText(_progress, string.Format(stage,
                     _pendingDone, _pendingTotal,
-                    _pendingFailed > 0 ? L10n.T("（失败 ", " (failed ") + _pendingFailed + ")" : ""));
+                    _pendingFailed > 0 ? L10n.T("（失败 ", " (failed ") + _pendingFailed + L10n.T("）", ")") : ""));
             }
 
             if (finalFrame)
