@@ -289,5 +289,75 @@ namespace DSPBlueprintOffset
             sb.Append("]}");
             return sb.ToString();
         }
+
+        /// <summary>最近一次摆放结果（含电网配套与水下跳过计数）。</summary>
+        public static string OilGrid()
+        {
+            return "{\"running\":" + (OilBlueprintPlacerFeature.IsRunning ? "true" : "false") +
+                   ",\"placed\":" + OilBlueprintPlacerFeature.LastPlaced +
+                   ",\"substations\":" + OilBlueprintPlacerFeature.LastSubstations +
+                   ",\"relay\":" + OilBlueprintPlacerFeature.LastRelay +
+                   ",\"skippedUnderwater\":" + OilBlueprintPlacerFeature.LastSkippedUnderwater +
+                   ",\"wellTotal\":" + OilBlueprintPlacerFeature.LastWellTotal +
+                   ",\"statusText\":" + Q(OilBlueprintPlacerFeature.StatusText) + "}";
+        }
+
+        /// <summary>电力节点普查：所有 isPowerNode 且非发电的虚影/实体按 protoId 计数（验证配电站/中继落地）。</summary>
+        public static string OilPowerCensus()
+        {
+            PlanetFactory f = F();
+            var pre = new Dictionary<int, int>();
+            var ent = new Dictionary<int, int>();
+            int preTotal = 0, entTotal = 0;
+            if (f != null)
+            {
+                for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+                {
+                    var pd = f.prebuildPool[i];
+                    if (pd.id != i || pd.isDestroyed) continue;
+                    ItemProto it = LDB.items.Select(pd.protoId);
+                    if (it == null || it.prefabDesc == null || !it.prefabDesc.isPowerNode || it.prefabDesc.isPowerGen) continue;
+                    preTotal++;
+                    if (!pre.ContainsKey(pd.protoId)) pre[pd.protoId] = 0;
+                    pre[pd.protoId]++;
+                }
+                for (int i = 1; i < f.entityCursor && i < f.entityPool.Length; i++)
+                {
+                    var e = f.entityPool[i];
+                    if (e.id != i) continue;
+                    ItemProto it = LDB.items.Select(e.protoId);
+                    if (it == null || it.prefabDesc == null || !it.prefabDesc.isPowerNode || it.prefabDesc.isPowerGen) continue;
+                    entTotal++;
+                    if (!ent.ContainsKey(e.protoId)) ent[e.protoId] = 0;
+                    ent[e.protoId]++;
+                }
+            }
+            var sb = new StringBuilder();
+            sb.Append("{\"preTotal\":").Append(preTotal).Append(",\"entTotal\":").Append(entTotal).Append(",\"pre\":{");
+            bool first = true;
+            foreach (var kv in pre) { if (!first) sb.Append(','); first = false; sb.Append('"').Append(kv.Key).Append("\":").Append(kv.Value); }
+            sb.Append("},\"ent\":{");
+            first = true;
+            foreach (var kv in ent) { if (!first) sb.Append(','); first = false; sb.Append('"').Append(kv.Key).Append("\":").Append(kv.Value); }
+            sb.Append("}}");
+            return sb.ToString();
+        }
+
+        /// <summary>油井按海平面分类计数（验证水面过滤口径）。</summary>
+        public static string OilWellWater()
+        {
+            PlanetFactory f = F();
+            PlanetData p = GameMain.localPlanet;
+            if (f == null || p == null) return NoSave();
+            float sea = Mathf.Max(p.waterHeight, p.realRadius) + 0.05f;
+            int above = 0, below = 0;
+            for (int i = 1; i < f.veinCursor && i < f.veinPool.Length; i++)
+            {
+                var v = f.veinPool[i];
+                if (v.id != i || v.type != EVeinType.Oil || v.amount <= 0) continue;
+                if (v.pos.magnitude < sea) below++; else above++;
+            }
+            return "{\"seaLevel\":" + sea.ToString("0.##") + ",\"above\":" + above + ",\"below\":" + below + "}";
+        }
     }
 }

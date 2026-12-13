@@ -9,6 +9,8 @@ namespace DSPBlueprintOffset
     /// 油井自动摆放：把内嵌蓝图「14k双出口抽油 小塔」逐口油井盖章。
     /// 锚点=蓝图里的原油萃取器(2307)，把它对准每口油井，其余建筑（分拣器/双高速带/PLS/储液罐）
     /// 按蓝图局部偏移做球面经纬变换铺开。不旋转（保留蓝图 yaw）、无视回归线（不做纬度吸附）。
+    /// 只摆水面上的油井（水面下的忽略）。摆完后为每口井配套一座卫星配电站供电，并按最小生成树
+    /// 补中继配电站把全星球油井电网合成一张（复用大矿机「矿机间电网中继」同款原生自动连结机制）。
     /// 复用大矿机工程的扣料/整平/虚影范式；联机不同步问题按用户要求不处理。
     /// </summary>
     internal sealed class OilPlacementJob
@@ -19,11 +21,16 @@ namespace DSPBlueprintOffset
         private const float MinSpacing = 11f;        // 相邻印章最小间距（防重叠，约蓝图对角线）
         private const int FlattenBrush = 5;          // 整平刷半径（reformSize 为 int）
         private const float FlattenRadiusFactor = 1.6f;
+        private const float StationSpacing = 4f;     // 配电站之间最小间距（防互叠）
+        private const float GridMargin = 0.85f;      // 电网中继步长安全系数（同大矿机）
+
+        private enum Phase { Stamps, Substations, Relay, Finished }
 
         private readonly PlanetData _planet;
         private readonly Player _player;
         private readonly PlanetFactory _factory;
         private readonly float _realRadius;
+        private readonly float _seaLevel;            // 海平面半径（水面下油井忽略）
 
         // 印章模板（蓝图建筑，相对锚点的偏移）
         private struct StampB
@@ -45,15 +52,28 @@ namespace DSPBlueprintOffset
         private readonly List<Vector3> _placedPos = new List<Vector3>();
         private Vector3[] _flattenPoints; private int[] _flattenIndices;
 
+        // 电网配套
+        private readonly ItemProto _stationItem;     // 卫星配电站（null=未解锁/无电力节点 → 跳过供电）
+        private readonly PrefabDesc _stationDesc;
+        private readonly List<Vector3> _stationPos = new List<Vector3>();   // 已落地配电站（球面）
+        private List<Vector3> _gridWalk;             // MST 中继航点
+        private List<int> _gridWalkRef;              // 航点所属树边起点配电站下标（桥面高度基准）
+        private int _stationCursor, _gridCursor;
+        private Phase _phase = Phase.Stamps;
+
         public int Placed { get; private set; }
+        public int SubstationsPlaced { get; private set; }
+        public int RelayPlaced { get; private set; }
+        public int SkippedUnderwater { get; private set; }
         public int WellTotal => _wellIds.Count;
-        public bool Done => _cursor >= _wellIds.Count;
+        public bool Done => _phase == Phase.Finished;
         public string Status { get; private set; } = "";
 
         public OilPlacementJob(PlanetData planet, Player player, PlanetFactory factory, BlueprintData bp)
         {
             _planet = planet; _player = player; _factory = factory;
             _realRadius = planet.realRadius;
+            _seaLevel = Mathf.Max(planet.waterHeight, planet.realRadius) + 0.05f;
 
             // 找锚点：原油萃取器 2307
             int anchor = -1;
@@ -85,16 +105,21 @@ namespace DSPBlueprintOffset
                 };
             }
 
-            // 枚举油井（type==Oil），跳过已被萃取器覆盖的
+            // 卫星配电站（覆盖半径最大的纯电力节点，同大矿机 FindStation）
+            _stationItem = GiantMinerPlacerFeature.FindStation();
+            _stationDesc = _stationItem != null ? _stationItem.prefabDesc : null;
+
+            // 枚举油井（type==Oil）：水面下忽略、已被萃取器覆盖的跳过
             var vp = factory.veinPool;
             for (int i = 1; i < factory.veinCursor; i++)
             {
                 var v = vp[i];
                 if (v.id != i || v.type != EVeinType.Oil || v.amount <= 0) continue;
+                if (v.pos.magnitude < _seaLevel) { SkippedUnderwater++; continue; } // 水面下油井不摆
                 if (IsWellCovered(v.pos)) continue;
                 _wellIds.Add(i); _wellPos.Add(v.pos);
             }
-            Status = $"油井 {_wellIds.Count} 口待摆";
+            Status = $"油井 {_wellIds.Count} 口待摆" + (SkippedUnderwater > 0 ? $"（水下跳过 {SkippedUnderwater}）" : "");
         }
 
         // 该油井附近是否已有萃取器（实体或虚影）
@@ -117,23 +142,66 @@ namespace DSPBlueprintOffset
             return false;
         }
 
-        /// <summary>分帧推进：预算内逐井盖章。返回本帧是否还有剩余。</summary>
+        /// <summary>分帧推进：盖章 → 配套配电站 → 电网中继。返回是否还有剩余。</summary>
         public bool Advance(float budgetMs)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            while (_cursor < _wellIds.Count && sw.Elapsed.TotalMilliseconds < budgetMs)
+
+            if (_phase == Phase.Stamps)
             {
-                int vid = _wellIds[_cursor];
-                Vector3 wpos = _wellPos[_cursor];
-                _cursor++;
-                var vp = _factory.veinPool;
-                if (vid >= vp.Length || vp[vid].id != vid || vp[vid].type != EVeinType.Oil) continue;
-                if (TooCloseToPlaced(wpos)) continue;
-                try { PlaceStamp(vid, wpos); }
-                catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井摆放] 井#" + vid + " 异常: " + ex.Message); }
+                while (_cursor < _wellIds.Count && sw.Elapsed.TotalMilliseconds < budgetMs)
+                {
+                    int vid = _wellIds[_cursor];
+                    Vector3 wpos = _wellPos[_cursor];
+                    _cursor++;
+                    var vp = _factory.veinPool;
+                    if (vid >= vp.Length || vp[vid].id != vid || vp[vid].type != EVeinType.Oil) continue;
+                    if (TooCloseToPlaced(wpos)) continue;
+                    try { PlaceStamp(vid, wpos); }
+                    catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井摆放] 井#" + vid + " 异常: " + ex.Message); }
+                }
+                if (_cursor >= _wellIds.Count)
+                {
+                    if (_stationItem != null && _placedPos.Count > 0) { _phase = Phase.Substations; _stationCursor = 0; }
+                    else _phase = Phase.Finished;
+                }
             }
-            Status = Done ? $"完成：{Placed} 口油井已摆" : $"摆放中 {Placed}/{_wellIds.Count}";
-            return !Done;
+
+            if (_phase == Phase.Substations)
+            {
+                while (_stationCursor < _placedPos.Count && sw.Elapsed.TotalMilliseconds < budgetMs)
+                {
+                    Vector3 wpos = _placedPos[_stationCursor];
+                    _stationCursor++;
+                    try { if (PlaceSubstationNear(wpos)) SubstationsPlaced++; }
+                    catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井配电] 异常: " + ex.Message); }
+                }
+                if (_stationCursor >= _placedPos.Count)
+                {
+                    BuildGridWaypoints();
+                    _phase = Phase.Relay; _gridCursor = 0;
+                }
+            }
+
+            if (_phase == Phase.Relay)
+            {
+                while (_gridCursor < _gridWalk.Count && sw.Elapsed.TotalMilliseconds < budgetMs)
+                {
+                    Vector3 wp = _gridWalk[_gridCursor];
+                    float targetR = _stationPos[_gridWalkRef[_gridCursor]].magnitude;
+                    _gridCursor++;
+                    try { if (PlaceSubstationAt(wp, targetR)) RelayPlaced++; }
+                    catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井电网中继] 异常: " + ex.Message); }
+                }
+                if (_gridCursor >= _gridWalk.Count) _phase = Phase.Finished;
+            }
+
+            Status = _phase == Phase.Finished
+                ? $"完成：{Placed} 口井 + {SubstationsPlaced} 配电站 + {RelayPlaced} 中继"
+                : _phase == Phase.Stamps ? $"摆放中 {Placed}/{_wellIds.Count}"
+                : _phase == Phase.Substations ? $"配套配电站 {SubstationsPlaced}/{_placedPos.Count}"
+                : $"电网中继 {RelayPlaced}/{_gridWalk.Count}";
+            return _phase != Phase.Finished;
         }
 
         private bool TooCloseToPlaced(Vector3 pos)
@@ -171,12 +239,10 @@ namespace DSPBlueprintOffset
 
             // 扣料 + 建虚影
             var objIds = new int[n];
-            bool anyReal = false;
             for (int i = 0; i < n; i++)
             {
                 var s = _stamp[i];
                 bool haveItem = TakeItem(s.itemId);
-                if (haveItem) anyReal = true;
 
                 var pre = default(PrebuildData);
                 pre.protoId = (short)s.itemId;
@@ -227,6 +293,128 @@ namespace DSPBlueprintOffset
             _placedPos.Add(wpos);
         }
 
+        // ===== 电网配套 =====
+
+        /// <summary>井位切平面上偏移 (dx,dy) 米处的球面点（半径=井位半径）。</summary>
+        private Vector3 TangentPos(Vector3 well, float dx, float dy)
+        {
+            Vector3 up = well.normalized;
+            float lngW = BlueprintUtils.GetLongitudeRad(up);
+            float latW = BlueprintUtils.GetLatitudeRad(up);
+            float cosLat = Mathf.Max(Mathf.Cos(latW), 0.1f);
+            float lng = lngW + dx / (_realRadius * cosLat);
+            float lat = latW + dy / _realRadius;
+            return BlueprintUtils.GetDir(lng, lat) * well.magnitude;
+        }
+
+        /// <summary>
+        /// 为每口井在印章背后（-y 半球，避开 +y 的带/PLS 与 +x 的储液罐）扇形探测一座配电站：
+        /// 16 方位 × 7/10/13m，取第一个露出水面且不与已有配电站互叠的位置。覆盖半径远大于偏移，必供电。
+        /// </summary>
+        private bool PlaceSubstationNear(Vector3 well)
+        {
+            float[] angles = { -90f, -60f, -120f, -45f, -135f, -30f, -150f, -15f, -165f, 0f, 180f, 15f, 165f, 30f, 150f, 45f };
+            float[] dists = { 7f, 10f, 13f };
+            foreach (float d in dists)
+            {
+                foreach (float adeg in angles)
+                {
+                    float a = adeg * Mathf.Deg2Rad;
+                    Vector3 cand = TangentPos(well, d * Mathf.Cos(a), d * Mathf.Sin(a));
+                    if (cand.magnitude < _seaLevel) continue;                 // 水下不摆
+                    if (TooCloseToStation(cand)) continue;                    // 防互叠
+                    if (PlaceSubstationAt(cand, well.magnitude)) return true;
+                }
+            }
+            return false;
+        }
+
+        private bool TooCloseToStation(Vector3 pos)
+        {
+            for (int i = 0; i < _stationPos.Count; i++)
+                if ((_stationPos[i] - pos).sqrMagnitude < StationSpacing * StationSpacing) return true;
+            return false;
+        }
+
+        /// <summary>在给定球面点落地一座卫星配电站（整平到 targetRadius → 扣料 → 虚影）。露出水面才摆。</summary>
+        private bool PlaceSubstationAt(Vector3 pos, float targetRadius)
+        {
+            if (_stationItem == null) return false;
+            if (TooCloseToStation(pos)) return false;
+            TryFlatten(pos, targetRadius);
+            Vector3 up = pos.normalized;
+            Vector3 p = up * targetRadius;
+            if (p.magnitude < _seaLevel) return false;                        // 整平后仍在水下（缺沙土）→ 跳过
+            Quaternion rot = Maths.SphericalRotation(up, 0f);
+            bool haveItem = TakeItem(_stationItem.ID);
+            var pre = default(PrebuildData);
+            pre.protoId = (short)_stationItem.ID;
+            pre.modelIndex = (short)_stationDesc.modelIndex;
+            pre.pos = p; pre.pos2 = p;
+            pre.rot = rot; pre.rot2 = rot;
+            pre.itemRequired = haveItem ? 0 : 1;
+            int pid = _factory.AddPrebuildDataWithComponents(pre);
+            if (pid == 0)
+            {
+                if (haveItem) _player.TryAddItemToPackage(_stationItem.ID, 1, 0, true, 0, false);
+                return false;
+            }
+            _stationPos.Add(p);
+            return true;
+        }
+
+        private float ArcLen(Vector3 a, Vector3 b)
+        {
+            return Mathf.Acos(Mathf.Clamp(Vector3.Dot(a, b), -1f, 1f)) * _realRadius;
+        }
+
+        /// <summary>
+        /// 配电站坐标建最小生成树（球面弧长，Prim O(n²)），超连结距离的树边等弧长展开成中继航点。
+        /// 原生机制：电力节点建成瞬间自动连结「连结距离」内的其他节点 → 间距控到连结距离内即全星球成一张网。
+        /// </summary>
+        private void BuildGridWaypoints()
+        {
+            _gridWalk = new List<Vector3>();
+            _gridWalkRef = new List<int>();
+            int n = _stationPos.Count;
+            if (n < 2) return;
+            float conn = _stationDesc != null && _stationDesc.powerConnectDistance > 0f ? _stationDesc.powerConnectDistance : 60f;
+            float reach = conn * GridMargin;
+            var pos = new Vector3[n];
+            for (int i = 0; i < n; i++) pos[i] = _stationPos[i].normalized;
+            var inTree = new bool[n];
+            var dist = new float[n];
+            var parent = new int[n];
+            for (int i = 0; i < n; i++) { dist[i] = float.MaxValue; parent[i] = -1; }
+            dist[0] = 0f;
+            for (int k = 0; k < n; k++)
+            {
+                int u = -1; float best = float.MaxValue;
+                for (int i = 0; i < n; i++) if (!inTree[i] && dist[i] < best) { best = dist[i]; u = i; }
+                if (u < 0) break;
+                inTree[u] = true;
+                for (int v = 0; v < n; v++)
+                {
+                    if (inTree[v]) continue;
+                    float d = ArcLen(pos[u], pos[v]);
+                    if (d < dist[v]) { dist[v] = d; parent[v] = u; }
+                }
+            }
+            for (int v = 1; v < n; v++)
+            {
+                if (parent[v] < 0) continue;
+                float arc = ArcLen(pos[parent[v]], pos[v]);
+                if (arc <= reach) continue;
+                int seg = Mathf.CeilToInt(arc / reach);
+                for (int i = 1; i < seg; i++)
+                {
+                    _gridWalk.Add(Vector3.Slerp(pos[parent[v]], pos[v], (float)i / seg) * _realRadius);
+                    _gridWalkRef.Add(parent[v]);
+                }
+            }
+            DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[油井电网] 配电站 {n} 座，连结距离 {conn:F0}m（步长 {reach:F0}m）→ 中继航点 {_gridWalk.Count} 个");
+        }
+
         private bool TakeItem(int itemId)
         {
             try
@@ -273,9 +461,25 @@ namespace DSPBlueprintOffset
         private static ConfigEntry<bool> _enable;
         private static BlueprintData _bp;
 
+        // 最近一次摆放结果（job 完成后保留，供测试/状态查询）
+        public static int LastPlaced { get; private set; }
+        public static int LastSubstations { get; private set; }
+        public static int LastRelay { get; private set; }
+        public static int LastSkippedUnderwater { get; private set; }
+        public static int LastWellTotal { get; private set; }
+
         public static bool IsRunning => _job != null && !_job.Done;
         public static string StatusText => _job != null ? _job.Status : "";
-        public static int PlacedCount => _job != null ? _job.Placed : 0;
+        public static int PlacedCount => _job != null ? _job.Placed : LastPlaced;
+
+        private static void Capture(OilPlacementJob j)
+        {
+            LastPlaced = j.Placed;
+            LastSubstations = j.SubstationsPlaced;
+            LastRelay = j.RelayPlaced;
+            LastSkippedUnderwater = j.SkippedUnderwater;
+            LastWellTotal = j.WellTotal;
+        }
 
         public static void Init(ConfigFile cfg)
         {
@@ -317,7 +521,7 @@ namespace DSPBlueprintOffset
         {
             if (_job == null) return;
             if (GameMain.localPlanet == null || GameMain.mainPlayer == null) { _job = null; return; }
-            try { if (!_job.Advance(12f)) _job = null; }
+            try { if (!_job.Advance(12f)) { Capture(_job); _job = null; } }
             catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井摆放] 异常: " + ex); _job = null; }
         }
     }
