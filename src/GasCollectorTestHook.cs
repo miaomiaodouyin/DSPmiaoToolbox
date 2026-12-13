@@ -46,7 +46,8 @@ namespace DSPBlueprintOffset
         {
             var sb = new StringBuilder();
             sb.Append('{');
-            sb.Append("\"asleep\":").Append(GasCollectorPlacerFeature.Asleep ? "true" : "false");
+            sb.Append("\"standalonePresent\":").Append(GasCollectorPlacerFeature.StandalonePresent ? "true" : "false");
+            sb.Append(",\"standaloneEnabled\":").Append(GasCollectorPlacerFeature.StandaloneEnabledCount());
             sb.Append(",\"count\":").Append(GasCollectorPlacerFeature.Count);
             sb.Append(",\"countText\":"); Esc(sb, GasCollectorPlacerFeature.GetCountText());
             sb.Append(",\"placing\":").Append(GasCollectorPlacerFeature.IsPlacing ? "true" : "false");

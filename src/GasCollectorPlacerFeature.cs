@@ -12,6 +12,7 @@
 // 任务按帧切片（每帧数毫秒），摆 400 台也不卡顿；带会话守卫，离开星球/停档即中止。
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using UnityEngine;
@@ -328,7 +329,7 @@ namespace DSPBlueprintOffset
     }
 
     /// <summary>
-    /// 功能门面：配置（数量）+ 休眠守卫 + 供「快捷键设置」页 UI 读写的接口。无快捷键、无悬浮面板。
+    /// 功能门面：配置（数量）+ 独立版接管 + 供「快捷键设置」页 UI 读写的接口。无快捷键、无悬浮面板。
     /// </summary>
     internal static class GasCollectorPlacerFeature
     {
@@ -341,48 +342,91 @@ namespace DSPBlueprintOffset
         internal const int MaxCount = 494;
         internal const int DefaultCount = 400;
 
-        private static bool _sleep;
-        internal static bool Asleep { get { return _sleep; } }
+        // 合并语义：工具箱接管。检测到独立版时不再「休眠让位」，而是直接停用独立版运行时
+        // （禁用其插件组件 → 悬浮面板/快捷键/摆放引擎全部停摆），内置功能始终可用。
+        internal static bool StandalonePresent { get; private set; }
+        private static float _nextSuppressCheck;
 
         internal static ConfigEntry<int> CountEntry;
 
         /// <summary>绑定 cfg（由 BlueprintOffsetPlugin.Awake 调用，config = DSPBlueprintOffset.cfg）。</summary>
         internal static void Init(ConfigFile cfg)
         {
-            try
-            {
-                _sleep = DetectStandalone();
-            }
-            catch (System.Exception) { _sleep = false; }
-
             CountEntry = cfg.Bind("气态采集站摆放/GasCollectorPlacer", "摆放数量", DefaultCount,
                 new ConfigDescription("在当前气态巨星 / 冰巨星轨道上自动摆放的气态采集站数量（40~494）。" +
                     "在工具箱主窗口「快捷键设置」页修改并点「应用」，再点「开始摆放」执行；摆放中可点「取消」停止剩余。" +
-                    "若安装了独立版 DSPGasCollectorPlacer，本功能自动休眠。",
+                    "若安装了独立版 DSPGasCollectorPlacer，工具箱自动接管（停用其面板与快捷键）。",
                     new AcceptableValueRange<int>(MinCount, MaxCount)));
 
-            if (_sleep)
-            {
-                BlueprintOffsetPlugin.LogToolbox("[气态采集站摆放] 检测到独立版 DSPGasCollectorPlacer 已安装，工具箱内置功能自动休眠（二者留一即可）。");
-            }
+            SuppressStandalone();
         }
 
         /// <summary>
-        /// 检测独立版 DSPGasCollectorPlacer 是否在运行：先按真实 GUID 命中，
-        /// 再按程序集名兜底（独立版无论 GUID 如何命名都能识别，避免双重摆放）。
+        /// 接管独立版：把其插件组件 enabled=false（Update 停摆 → 面板/快捷键/引擎全停），
+        /// 并反射销毁可能已建好的悬浮面板。返回本次停用的组件数。
         /// 工具箱自身程序集名为 DSPMiaoToolbox，不会误判。
         /// </summary>
-        private static bool DetectStandalone()
+        private static int SuppressStandalone()
         {
-            var infos = Chainloader.PluginInfos;
-            if (infos == null) return false;
-            if (infos.ContainsKey(StandaloneGuid)) return true;
-            foreach (var kv in infos)
+            int n = 0;
+            try
             {
-                var inst = kv.Value != null ? kv.Value.Instance : null;
-                if (inst != null && inst.GetType().Assembly.GetName().Name == StandaloneAssembly) return true;
+                var infos = Chainloader.PluginInfos;
+                if (infos == null) { StandalonePresent = false; return 0; }
+                bool any = false;
+                foreach (var kv in infos)
+                {
+                    var inst = kv.Value != null ? kv.Value.Instance : null;
+                    if (inst == null) continue;
+                    bool isGas = kv.Key == StandaloneGuid ||
+                                 inst.GetType().Assembly.GetName().Name == StandaloneAssembly;
+                    if (!isGas) continue;
+                    any = true;
+                    var beh = inst as Behaviour;
+                    if (beh != null && beh.enabled) { beh.enabled = false; n++; }
+                    try
+                    {
+                        var uiType = inst.GetType().Assembly.GetType("DSPGasCollectorPlacer.CollectorUi");
+                        if (uiType != null)
+                        {
+                            var destroy = uiType.GetMethod("Destroy",
+                                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                            if (destroy != null) destroy.Invoke(null, null);
+                        }
+                    }
+                    catch { }
+                }
+                StandalonePresent = any;
+                if (n > 0)
+                {
+                    BlueprintOffsetPlugin.LogToolbox("[气态采集站摆放] 检测到独立版 DSPGasCollectorPlacer，工具箱已接管（独立版面板/快捷键已停用，使用工具箱「快捷键设置」页操作）。");
+                }
             }
-            return false;
+            catch (System.Exception) { }
+            return n;
+        }
+
+        /// <summary>仍在运行的独立版组件数（0 = 已全部接管/不存在）。供测试与状态展示。</summary>
+        internal static int StandaloneEnabledCount()
+        {
+            int n = 0;
+            try
+            {
+                var infos = Chainloader.PluginInfos;
+                if (infos == null) return 0;
+                foreach (var kv in infos)
+                {
+                    var inst = kv.Value != null ? kv.Value.Instance : null;
+                    if (inst == null) continue;
+                    if (kv.Key == StandaloneGuid || inst.GetType().Assembly.GetName().Name == StandaloneAssembly)
+                    {
+                        var beh = inst as Behaviour;
+                        if (beh != null && beh.enabled) n++;
+                    }
+                }
+            }
+            catch (System.Exception) { }
+            return n;
         }
 
         /// <summary>当前数量（读取做下限/上限钳制，兼容旧 cfg 越界值）。</summary>
@@ -415,13 +459,12 @@ namespace DSPBlueprintOffset
             return v.ToString();
         }
 
-        internal static bool IsPlacing { get { return !_sleep && GasCollectorPlacer.Running; } }
+        internal static bool IsPlacing { get { return GasCollectorPlacer.Running; } }
         internal static string StatusText { get { return GasCollectorPlacer.Status; } }
 
         /// <summary>当前星球是否可摆放（供 UI 状态行提示）。</summary>
         internal static string PlanetHint()
         {
-            if (_sleep) return L10n.T("（独立版已安装，内置功能休眠）", "(standalone installed, built-in dormant)");
             if (!GameMain.isRunning || DSPGame.IsMenuDemo) return L10n.T("请先进入游戏存档", "Enter a save first");
             PlanetData planet = GameMain.localPlanet;
             if (planet == null || planet.factory == null) return L10n.T("请先降落到一颗星球", "Land on a planet first");
@@ -432,14 +475,16 @@ namespace DSPBlueprintOffset
         /// <summary>每帧推进摆放任务（由 BlueprintOffsetPlugin.Update 调用）。</summary>
         internal static void Tick()
         {
-            if (_sleep) return;
+            // 加载顺序兜底：独立版可能晚于工具箱 Awake 加载，或被重新启用；
+            // 每 2s 复查一次接管（已接管后此检查极廉价）。
+            float now = UnityEngine.Time.unscaledTime;
+            if (now >= _nextSuppressCheck) { _nextSuppressCheck = now + 2f; SuppressStandalone(); }
             GasCollectorPlacer.Tick();
         }
 
         /// <summary>开始摆放（按钮触发）。返回是否成功启动。</summary>
         internal static bool StartPlacement()
         {
-            if (_sleep) return false;
             return GasCollectorPlacer.Start(Count);
         }
 
