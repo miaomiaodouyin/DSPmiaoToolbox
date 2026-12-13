@@ -3638,18 +3638,6 @@ namespace DSPBlueprintOffset
                 y += 26f;
             }
 
-            // —— 重置所有快捷键：全部恢复出厂默认并写回各自 cfg（UGUI 页签 1 底部，与 IMGUI 同一入口）——
-            UguiKit.NewPill(c, "rkall", UgX, y, UgW, 24f, L10n.T("重置所有快捷键", "Reset all hotkeys"), 13,
-                pill, new Color(0.78f, 0.32f, 0.32f), f, () =>
-                {
-                    int okCount = DSPMiaoToolbox.HotkeyHub.ResetAll();
-                    Instance.SaveQuiet();
-                    _ugHkNextAt = 0f;   // 热键行文本立即刷新
-                    Instance._status = L10n.T("已恢复全部默认快捷键（" + okCount + " 项，已写入各模组 cfg）",
-                        "All hotkeys restored to defaults (" + okCount + " items, written to each module's cfg)");
-                });
-            y += 30f;
-
             // ==== 气态采集站全球自动摆放（原 DSPGasCollectorPlacer 合并；无快捷键，控件直接放在本页）====
             y = UgHeader(c, y, "气态采集站全球摆放（气巨星 / 冰巨星）", "Orbital collector auto-placement (gas / ice giants)", f);
             UguiKit.NewText(c, "gasdesc", UgX, y, UgW, 30f, 12, new Color(0.8f, 0.85f, 0.9f),
@@ -3694,6 +3682,18 @@ namespace DSPBlueprintOffset
             _ugGasStatus = UguiKit.NewText(c, "gasstatus", UgX, y, UgW, 20f, 12,
                 new Color(1f, 0.85f, 0.4f), TextAnchor.MiddleLeft, true, f);
             y += 24f;
+
+            // —— 重置所有快捷键：全部恢复出厂默认并写回各自 cfg（页签最下面，与 IMGUI 同一入口）——
+            UguiKit.NewPill(c, "rkall", UgX, y, UgW, 24f, L10n.T("重置所有快捷键", "Reset all hotkeys"), 13,
+                pill, new Color(0.78f, 0.32f, 0.32f), f, () =>
+                {
+                    int okCount = DSPMiaoToolbox.HotkeyHub.ResetAll();
+                    Instance.SaveQuiet();
+                    _ugHkNextAt = 0f;   // 热键行文本立即刷新
+                    Instance._status = L10n.T("已恢复全部默认快捷键（" + okCount + " 项，已写入各模组 cfg）",
+                        "All hotkeys restored to defaults (" + okCount + " items, written to each module's cfg)");
+                });
+            y += 30f;
 
             _ugStatus1 = UguiKit.NewText(c, "status1", UgX, y + 4f, UgW, 36f, 13, new Color(1f, 0.85f, 0.4f),
                 TextAnchor.MiddleLeft, false, f, true);
