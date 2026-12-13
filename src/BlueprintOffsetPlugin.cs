@@ -352,6 +352,7 @@ namespace DSPBlueprintOffset
                     UguiHost.Init(_pluginConfig);             // UGUI 渲染层总开关（UI/Mode 配置；异常自动回退 IMGUI）
                     BeltGrabFeature.Init(_pluginConfig);      // 批量拿取传送带货物（Shift+Ctrl+左键，含上游）
                     GiantMinerPlacerFeature.Init(_pluginConfig); // 大矿机全球自动摆放（原独立模组 DSPGiantMinerPlacer 合并，Ctrl+Shift+T）
+                    OilBlueprintPlacerFeature.Init(_pluginConfig); // 油井自动摆放（内嵌「14k双出口抽油 小塔」蓝图，筛选窗口「油井」入口）
                     GasCollectorPlacerFeature.Init(_pluginConfig); // 气态采集站全球自动摆放（原独立模组 DSPGasCollectorPlacer 1.0.0 合并；无快捷键，控件并入快捷键设置页）
                     FilterDemolishFeature.Init(_pluginConfig);   // 筛选删除（原独立模组 FilterDemolish 合并，拆除模式漏斗按钮）
                     AutoResearchQueueFeature.Init(_pluginConfig); // 自动研究队列（重制版 DSPAutoResearchQueue 1.0.0 合并，Ctrl+Shift+H，取代旧 AutoTechQueueFeature）
@@ -1664,6 +1665,7 @@ namespace DSPBlueprintOffset
 
             // 大矿机全球自动摆放：分帧推进（每帧预算约 6ms，会话守卫防跨档残留）
             GiantMinerPlacerFeature.LateTick();
+            OilBlueprintPlacerFeature.LateTick(); // 油井抽油蓝图逐井盖章（与大矿机并行）
         }
 
         private void OnGUI()

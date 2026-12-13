@@ -224,6 +224,15 @@ namespace DSPBlueprintOffset
             PlanetData planet = GameMain.localPlanet;
             if (player == null || planet == null || planet.factory == null) { return; }
             if (player.controller == null || player.controller.actionBuild == null) { return; }
+            // 油井识别：勾选油井 → 启动「14k双出口抽油 小塔」蓝图逐井盖章（独立 job，与大矿机并行推进）；
+            // 油井不能用大矿机开采，从大矿机筛选集合里剔除；只选油井时到此为止。
+            bool wantOil = typeFilter == null || typeFilter.Contains((int)EVeinType.Oil);
+            if (wantOil) OilBlueprintPlacerFeature.Start();
+            if (typeFilter != null)
+            {
+                typeFilter.Remove((int)EVeinType.Oil);
+                if (typeFilter.Count == 0) return;
+            }
             if (planet.type == EPlanetType.Gas)
             {
                 ShowTip(DSPBlueprintOffset.L10n.T("气态行星没有可开采的矿脉",
@@ -449,10 +458,12 @@ namespace DSPBlueprintOffset
                 float visibleMin = planet.realRadius - 40f;
                 var seen = new HashSet<int>();
                 var counts = new Dictionary<int, int>();
+                int oilCount = 0;
                 for (int id = 1; id < vp.Length; id++)
                 {
                     var v = vp[id];
-                    if (v.id != id || v.type == EVeinType.Oil) continue;
+                    if (v.id != id) continue;
+                    if (v.type == EVeinType.Oil) { if (v.amount > 0) oilCount++; continue; } // 油井单列（抽油蓝图入口）
                     if (v.pos.magnitude < visibleMin) continue; // 已掩埋不列
                     int t = (int)v.type;
                     if (!counts.ContainsKey(t)) counts[t] = 0;
@@ -468,6 +479,13 @@ namespace DSPBlueprintOffset
                     _filterNames.Add(name + " ×" + kv.Value);
                     _filterSel.Add(true); // 先默认全开，扫描完成后按保存的偏好覆盖（ApplySavedSelection）
                     seen.Add(t);
+                }
+                if (oilCount > 0)
+                {
+                    // 油井识别：勾选后走「14k双出口抽油 小塔」蓝图逐井盖章（OilBlueprintPlacerFeature），非大矿机
+                    _filterVeinTypes.Add((int)EVeinType.Oil);
+                    _filterNames.Add(DSPBlueprintOffset.L10n.T("油井（抽油蓝图）×" + oilCount, "Oil wells (oil blueprint) ×" + oilCount));
+                    _filterSel.Add(true);
                 }
                 ApplySavedSelection(); // 恢复用户上次勾选组合（cfg「筛选窗口勾选的矿脉类型」）
                 _filterPlanetId = planet.id;   // 扫描成功才提交星球 id（先校验后提交，防重扫守卫被污染）
@@ -608,15 +626,22 @@ namespace DSPBlueprintOffset
                     ShowTip(DSPBlueprintOffset.L10n.T("大矿机布局已取消（再按一次重新开始摆放）",
                         "Giant miner layout cancelled (press again to restart)"));
                 }
+                if (OilBlueprintPlacerFeature.IsRunning) OilBlueprintPlacerFeature.Cancel();
                 SaveVeinSelection(); // 取消关窗：同样保存当前勾选
                 _filterOpen = false;
             }
             GUILayout.EndHorizontal();
 
-            if (_job != null)
-                GUILayout.Label(DSPBlueprintOffset.L10n.T(
-                    "摆放进行中：已摆 " + _job.PlacedCount + " 台（点「取消」停止剩余摆放）",
-                    "Placement running: " + _job.PlacedCount + " placed (click Cancel to stop)"));
+            string imStatus = _job != null
+                ? DSPBlueprintOffset.L10n.T("大矿机摆放中：已摆 " + _job.PlacedCount + " 台（点「取消」停止）",
+                                            "Giant miners: " + _job.PlacedCount + " placed (Cancel to stop)")
+                : string.Empty;
+            if (OilBlueprintPlacerFeature.IsRunning)
+            {
+                if (imStatus.Length > 0) imStatus += "  |  ";
+                imStatus += OilBlueprintPlacerFeature.StatusText;
+            }
+            if (imStatus.Length > 0) GUILayout.Label(imStatus);
         }
 
         #region 筛选窗口 UGUI 渲染层（UI/Mode=UGUI 时启用；异常自动回退 IMGUI）
@@ -787,6 +812,7 @@ namespace DSPBlueprintOffset
                 _job.Cancel();
                 ShowTip(DSPBlueprintOffset.L10n.T("大矿机布局已取消", "Giant miner layout cancelled"));
             }
+            if (OilBlueprintPlacerFeature.IsRunning) OilBlueprintPlacerFeature.Cancel();
             SaveVeinSelection(); // 取消关窗：同样保存当前勾选
             _filterOpen = false;
         }
@@ -817,9 +843,14 @@ namespace DSPBlueprintOffset
                 {
                     _ugStatusNextAt = nowSt + 0.25f;
                     string status = _job != null
-                        ? DSPBlueprintOffset.L10n.T("摆放进行中：已摆 " + _job.PlacedCount + " 台（点「取消」停止剩余摆放）",
-                                                    "Placement running: " + _job.PlacedCount + " placed (click Cancel to stop)")
+                        ? DSPBlueprintOffset.L10n.T("大矿机摆放中：已摆 " + _job.PlacedCount + " 台（点「取消」停止）",
+                                                    "Giant miners: " + _job.PlacedCount + " placed (Cancel to stop)")
                         : string.Empty;
+                    if (OilBlueprintPlacerFeature.IsRunning)
+                    {
+                        if (status.Length > 0) status += "  |  ";
+                        status += OilBlueprintPlacerFeature.StatusText;
+                    }
                     UguiKit.SetText(_ugStatusLabel, status);
                 }
             }
