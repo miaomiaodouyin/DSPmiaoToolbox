@@ -352,6 +352,7 @@ namespace DSPBlueprintOffset
                     UguiHost.Init(_pluginConfig);             // UGUI 渲染层总开关（UI/Mode 配置；异常自动回退 IMGUI）
                     BeltGrabFeature.Init(_pluginConfig);      // 批量拿取传送带货物（Shift+Ctrl+左键，含上游）
                     GiantMinerPlacerFeature.Init(_pluginConfig); // 大矿机全球自动摆放（原独立模组 DSPGiantMinerPlacer 合并，Ctrl+Shift+T）
+                    GasCollectorPlacerFeature.Init(_pluginConfig); // 气态采集站全球自动摆放（原独立模组 DSPGasCollectorPlacer 1.0.0 合并；无快捷键，控件并入快捷键设置页）
                     FilterDemolishFeature.Init(_pluginConfig);   // 筛选删除（原独立模组 FilterDemolish 合并，拆除模式漏斗按钮）
                     AutoResearchQueueFeature.Init(_pluginConfig); // 自动研究队列（重制版 DSPAutoResearchQueue 1.0.0 合并，Ctrl+Shift+H，取代旧 AutoTechQueueFeature）
                     CosmicMsgGuideFeature.Init(_pluginConfig); // 宇宙讯息功能（冷却立即完成/星图常亮/全部标记已找到）
@@ -1610,6 +1611,9 @@ namespace DSPBlueprintOffset
             GiantMinerPlacerFeature.Tick();
             GiantMinerPlacerFeature.UguiTickFilter(); // 筛选窗口 UGUI 每帧同步（UI/Mode=IMGUI 时自动空转）
 
+            // 气态采集站全球自动摆放（原 DSPGasCollectorPlacer 合并）：无快捷键，由快捷键设置页按钮触发，每帧推进摆放任务
+            GasCollectorPlacerFeature.Tick();
+
             // 筛选删除（原 FilterDemolish 合并）：每帧驱动拆除窗口泵（扫描/批量拆除/聚合返还）
             FilterDemolishFeature.Tick();
 
@@ -2624,6 +2628,8 @@ namespace DSPBlueprintOffset
         private string _dragLimitText;
         /// <summary>「蓝图拖拽复制上限」最后同步/应用的官方值（用于外部变化跟随）。</summary>
         private int _dragLimitCanonical = -1;
+        /// <summary>「气态采集站摆放数量」输入框当前显示的文本（合并自 DSPGasCollectorPlacer）。</summary>
+        private string _gasCountText;
         /// <summary>每行最后一次同步/应用的“官方值”：输入框内容等于它时才允许被外部修改自动刷新，避免覆盖玩家正在输入的内容。</summary>
         private string[] _hkCanonical;
         /// <summary>外部值刷新节流（GetText 会分配字符串，Layout 事件 + 每秒 2 次足够）。</summary>
@@ -2638,6 +2644,18 @@ namespace DSPBlueprintOffset
                 catch { return GUI.skin != null ? GUI.skin.toggle : null; }
             }
             return _toggleWrapStyle;
+        }
+
+        /// <summary>可自动换行的说明标签样式（懒创建；气态采集站摆放说明/状态行用）。</summary>
+        private GUIStyle _gasWrapLabelStyle;
+        private GUIStyle WrapLabelStyle()
+        {
+            if (_gasWrapLabelStyle == null)
+            {
+                try { _gasWrapLabelStyle = new GUIStyle(GUI.skin.label) { wordWrap = true }; }
+                catch { return GUI.skin != null ? GUI.skin.label : null; }
+            }
+            return _gasWrapLabelStyle;
         }
 
         private void DrawHotkeySettings()
@@ -2822,6 +2840,61 @@ namespace DSPBlueprintOffset
                 GUI.backgroundColor = dlBg;
                 GUILayout.EndHorizontal();
             }
+
+            // ==== 气态采集站全球自动摆放（原 DSPGasCollectorPlacer 合并；无快捷键，控件直接放在本页）====
+            GUILayout.Space(6f);
+            GUILayout.Label(L10n.T("气态采集站全球摆放（气巨星 / 冰巨星）", "Orbital collector auto-placement (gas / ice giants)"), HeaderBoxStyle());
+            GUILayout.Label(L10n.T("在当前气态巨星轨道上按球面均匀点位摆放采集站虚影，由建造无人机送料组装；不消耗背包/物流塔已有成品则留待送料。",
+                "Place collector ghosts on evenly-spaced orbital points of the current gas giant; construction drones deliver materials. No hotkey — use the buttons below."),
+                WrapLabelStyle());
+
+            GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            GUILayout.Label(L10n.T("摆放数量（40~494）", "Count (40~494)"), _optWLabel130);
+            if (_gasCountText == null) { _gasCountText = GasCollectorPlacerFeature.GetCountText(); }
+            _gasCountText = GUILayout.TextField(_gasCountText, _optWField);
+            Color gasBg = GUI.backgroundColor;
+            GUI.backgroundColor = ApplyGreen;
+            if (GUILayout.Button(L10n.T("应用", "Apply"), _optW48H24))
+            {
+                string canonical = GasCollectorPlacerFeature.SetCountText(_gasCountText);
+                if (canonical != null)
+                {
+                    _gasCountText = canonical;
+                    _status = L10n.T("已保存：气态采集站摆放数量 → " + canonical + "（范围 40~494，已写入 cfg）",
+                        "Saved: orbital collector count → " + canonical + " (range 40~494, cfg written)");
+                }
+                else
+                {
+                    _status = L10n.T("数量无效：「" + _gasCountText + "」（请输入 40~494 之间的整数）",
+                        "Invalid count: \"" + _gasCountText + "\" (enter an integer between 40 and 494)");
+                }
+            }
+            GUI.backgroundColor = gasBg;
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            bool gasPlacing = GasCollectorPlacerFeature.IsPlacing;
+            GUI.backgroundColor = gasPlacing ? new Color(0.85f, 0.45f, 0.35f) : ApplyGreen;
+            if (GUILayout.Button(gasPlacing ? L10n.T("取消摆放", "Cancel") : L10n.T("开始摆放", "Start placing"), _optW100H24))
+            {
+                if (gasPlacing)
+                {
+                    GasCollectorPlacerFeature.CancelPlacement();
+                }
+                else
+                {
+                    GasCollectorPlacerFeature.StartPlacement();
+                }
+            }
+            GUI.backgroundColor = gasBg;
+            GUILayout.Label(GasCollectorPlacerFeature.PlanetHint(), WrapLabelStyle());
+            GUILayout.EndHorizontal();
+
+            string gasStatus = GasCollectorPlacerFeature.StatusText;
+            if (!string.IsNullOrEmpty(gasStatus))
+            {
+                GUILayout.Label(gasStatus, WrapLabelStyle());
+            }
         }
 
         #region 工具箱主窗口 UGUI 渲染层（UI/Mode=UGUI 时启用；异常自动回退 IMGUI）
@@ -2873,11 +2946,18 @@ namespace DSPBlueprintOffset
         private static List<int> _ugSegIdx;
         private static Text[] _ugHkTexts;              // 每行热键文本（等待按键时显示“按任意键…”）
         private static UnityEngine.UI.InputField _ugDragLimit;   // 蓝图拖拽复制上限输入框
+        // 气态采集站全球摆放（原 DSPGasCollectorPlacer 合并）：快捷键设置页内的控件
+        private static UnityEngine.UI.InputField _ugGasCount;    // 摆放数量输入框
+        private static Button _ugGasBtn;                         // 开始摆放 / 取消 按钮
+        private static Text _ugGasBtnText;                       // 按钮文字（随摆放状态切换）
+        private static Text _ugGasHint;                          // 当前星球可摆放提示
+        private static Text _ugGasStatus;                        // 摆放状态行
         private static int _ugHkKey = -1;              // 已建热键行数（HotkeyHub.Entries 数量变化才重建页签 1）
         private static UnityEngine.UI.InputField _ugHkEdit;    // 热键行内编辑框（编辑期间创建，退出销毁）
         private static int _ugHkEditIdx = -1;                  // 正在编辑的热键行下标；-1 = 无（文本输入 + 应用，IMGUI 版同款交互）
         private static Text _ugHkValText;                      // 编辑行的显示 Text（编辑期间隐藏，退出还原）
         private static float _ugHkNextAt;              // 热键行文本 0.5s 节流（GetText 每行分配字符串，×19 行/帧是常驻 GC 源）
+        private static float _ugGasNextAt;             // 气态采集站控件文本 0.5s 节流
         private static int _ugHkLastWait = -2;         // 上次刷新时的编辑行下标；变化即强制立即刷新（进入/退出编辑要即时反馈）
         private static bool _ugBuilt;
         private static bool _ugSyncPending;            // 开窗/清零时把字段值写进输入框（防每帧覆盖用户输入）
@@ -3570,6 +3650,51 @@ namespace DSPBlueprintOffset
                 });
             y += 30f;
 
+            // ==== 气态采集站全球自动摆放（原 DSPGasCollectorPlacer 合并；无快捷键，控件直接放在本页）====
+            y = UgHeader(c, y, "气态采集站全球摆放（气巨星 / 冰巨星）", "Orbital collector auto-placement (gas / ice giants)", f);
+            UguiKit.NewText(c, "gasdesc", UgX, y, UgW, 30f, 12, new Color(0.8f, 0.85f, 0.9f),
+                TextAnchor.UpperLeft, true, f).text = L10n.T(
+                "在当前气态巨星轨道上按球面均匀点位摆放采集站虚影，由建造无人机送料组装；无快捷键，用下方按钮操作。",
+                "Place collector ghosts on evenly-spaced orbital points of the current gas giant; drones deliver materials. No hotkey — use the buttons below.");
+            y += 32f;
+
+            UguiKit.NewText(c, "gasl", UgX, y, 130f, 24f, 13, Color.white, TextAnchor.MiddleLeft, false, f)
+                .text = L10n.T("摆放数量（40~494）", "Count (40~494)");
+            _ugGasCount = UgInputCore(c, "gasf", UgX + 134f, y, 120f, 22f, f, s => { });
+            UguiKit.NewPill(c, "gasb", 262f, y, 64f, 22f, L10n.T("应用", "Apply"), 12, pill,
+                BlueprintOffsetPlugin.ApplyGreen, f, () =>
+                {
+                    string canonical = GasCollectorPlacerFeature.SetCountText(_ugGasCount != null ? _ugGasCount.text : "");
+                    if (canonical != null)
+                    {
+                        if (_ugGasCount != null) _ugGasCount.text = canonical;
+                        Instance._status = L10n.T("已保存：气态采集站摆放数量 → " + canonical + "（范围 40~494，已写入 cfg）",
+                            "Saved: orbital collector count → " + canonical + " (range 40~494, cfg written)");
+                    }
+                    else
+                    {
+                        Instance._status = L10n.T("数量无效：「" + (_ugGasCount != null ? _ugGasCount.text : "") + "」（请输入 40~494 之间的整数）",
+                            "Invalid count: \"" + (_ugGasCount != null ? _ugGasCount.text : "") + "\" (enter an integer between 40 and 494)");
+                    }
+                });
+            y += 26f;
+
+            _ugGasBtn = UguiKit.NewPill(c, "gasrun", UgX, y, 110f, 24f, L10n.T("开始摆放", "Start placing"), 13, pill,
+                BlueprintOffsetPlugin.ApplyGreen, f, () =>
+                {
+                    if (GasCollectorPlacerFeature.IsPlacing) GasCollectorPlacerFeature.CancelPlacement();
+                    else GasCollectorPlacerFeature.StartPlacement();
+                    _ugGasNextAt = 0f;   // 立即刷新按钮文字/状态
+                });
+            Transform gasBtnLabel = _ugGasBtn.transform.Find("label");
+            _ugGasBtnText = gasBtnLabel != null ? gasBtnLabel.GetComponent<Text>() : null;
+            _ugGasHint = UguiKit.NewText(c, "gashint", UgX + 118f, y, UgW - 118f, 24f, 12,
+                new Color(0.7f, 0.9f, 0.7f), TextAnchor.MiddleLeft, true, f);
+            y += 28f;
+            _ugGasStatus = UguiKit.NewText(c, "gasstatus", UgX, y, UgW, 20f, 12,
+                new Color(1f, 0.85f, 0.4f), TextAnchor.MiddleLeft, true, f);
+            y += 24f;
+
             _ugStatus1 = UguiKit.NewText(c, "status1", UgX, y + 4f, UgW, 36f, 13, new Color(1f, 0.85f, 0.4f),
                 TextAnchor.MiddleLeft, false, f, true);
             y += 44f;
@@ -3745,6 +3870,7 @@ namespace DSPBlueprintOffset
                         DSPBPColliderSnap.BPColliderSnapPlugin snap = DSPBPColliderSnap.BPColliderSnapPlugin.Instance;
                         if (snap != null) _ugDragLimit.text = snap.GetDragLimit().ToString();
                     }
+                    if (_ugGasCount != null) _ugGasCount.text = GasCollectorPlacerFeature.GetCountText();
                 }
 
                 // 镜像文本（SetText 去抖：只有变化才写）
@@ -3758,6 +3884,20 @@ namespace DSPBlueprintOffset
                 UguiKit.SetText(_ugLastBounds, self._lastBoundsText);
                 UguiKit.SetText(_ugStatus0, self._status);
                 UguiKit.SetText(_ugStatus1, self._status);
+
+                // 气态采集站摆放控件：按钮文字（开始/取消）+ 星球提示 + 状态行（0.5s 节流，SetText 去抖）
+                if (_ugGasBtn != null)
+                {
+                    float gasNow = UnityEngine.Time.unscaledTime;
+                    if (gasNow >= _ugGasNextAt)
+                    {
+                        _ugGasNextAt = gasNow + 0.5f;
+                        bool gasPlacing = GasCollectorPlacerFeature.IsPlacing;
+                        UguiKit.SetText(_ugGasBtnText, gasPlacing ? L10n.T("取消摆放", "Cancel") : L10n.T("开始摆放", "Start placing"));
+                        UguiKit.SetText(_ugGasHint, GasCollectorPlacerFeature.PlanetHint());
+                        UguiKit.SetText(_ugGasStatus, GasCollectorPlacerFeature.StatusText);
+                    }
+                }
 
                 // 开关行：每帧 SetIsOnWithoutNotify 同步（不触发 onChanged，跟随 cfg/外部修改）
                 if (_ugToggles != null)
@@ -3818,6 +3958,11 @@ namespace DSPBlueprintOffset
                 _ugSegIdx = null;
                 _ugHkTexts = null;
                 _ugDragLimit = null;
+                _ugGasCount = null;
+                _ugGasBtn = null;
+                _ugGasBtnText = null;
+                _ugGasHint = null;
+                _ugGasStatus = null;
                 _ugHkEdit = null;
                 _ugHkEditIdx = -1;
                 _ugHkValText = null;
