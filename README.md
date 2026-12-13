@@ -22,13 +22,7 @@
 ---
 
 ### 最近更新
-- **4.3.7 合并「气态采集站全球自动摆放」（原独立模组 DSPGasCollectorPlacer 1.0.0）**：在当前气态巨星 / 冰巨星轨道上按球面均匀点位（纬度带自避让点阵 + 黄金角螺旋备用）自动摆放气态采集站虚影，由建造无人机送料组装，全程分帧不卡顿、带会话守卫。**不再保留独立模组的悬浮面板与 Ctrl+Shift+G 快捷键**——功能控件（摆放数量 40~494 输入 + 应用、开始摆放 / 取消按钮、星球提示与状态行）直接并入工具箱主窗口的「快捷键设置」页，用按钮操作；数量写入 `DSPBlueprintOffset.cfg`「气态采集站摆放」节。装了独立版 DSPGasCollectorPlacer 时工具箱自动接管（停用其悬浮面板与快捷键），统一用工具箱操作。IMGUI 与 UGUI 两种渲染层均已接入。「重置所有快捷键」按钮置于本页最下方。
-- **4.3.6 自动研究队列修复（三个实锤错误，无人值守 A/B 仿真验证）**：① **压力科技最高一级永不入队**——需求公式先减当前等级、又把「正在研究的科技」再减一次，而在研条目本就计入队列数，等于双重扣减：只差最后一级时需求算成 0、永远不入队，研究进行中还会少补一级；改为 `maxLevel - curLevel + 1 - 队列数`，与官方语义一致。② **升级补位误杀「只差最后一级」的科技**——过滤条件 `curLevel >= maxLevel` 把多级科技的最后一级和所有单级科技一并排除，哪怕它是唯一候选也补不进去；删除该条件，交由官方 `CanEnqueueTech` 把关。③ **入队日志等级差一**——显示的等级比实际入队等级高一级（入队第 1 级却显示 Lv2/2）；改为按新条目真实等级计算。
-- **4.3.5 代码审查修复（五个实锤错误）**：① **Nebula 重生护盾从未真正挂载**——检测原来匹配 r2modman 包名「NebulaMultiplayerMod」子串，而 Nebula 实际程序集名是 NebulaModel/NebulaNetwork/NebulaPatcher/NebulaWorld，没有一个含该子串，检测恒为 false；改为按「Nebula」前缀匹配，4.3.4 的联机死亡重生崩溃修复这才真正生效。② **传送带间距老配置方向迁移失效**——BepInEx 绑定新键会立即写盘，迁移再从磁盘读「来源版本」永远读到刚写入的当前版，1.0.4 之前的反向默认值（赤道 1.6/极区 1.8）永远不被校正；改用绑定前捕获的标记存在性 + 绑定时采纳的旧标记值判定。已被 4.2.72~4.3.4 写过标记的老配置：删掉 TropicBeltSpacing.cfg 里 ConfigVersion 一行再重启即自动校正。③ **传送带定高/蓝图快速偏移窗口语言切换后混排**——标题、轴标签、按钮等静态文字只在建窗时写一次，切换游戏语言后停在旧语言（动态行每帧跟随）；两窗口现在订阅字体重建广播，语言切换时整体重建。④ **快捷键解析拒绝超过 4 个修饰键**——组合指纹只编码前 4 个修饰键，5 修饰键组合会与「同主键+前 4 修饰键」的组合撞指纹、共享按压状态互相误触发。⑤ 筛选删除进度「（失败 N)」中文全角左括号配了半角右括号，改为按语言配对「（失败 N）」。
-- **修复联机（Nebula）死亡重生的空引用崩溃**：`0.10.35` 已把重生动画逻辑移回 `ArmorWreckage.RespawnLogic`，而 Nebula 0.9.x 的 `MechaArmorModel.WreckagesRespawnLogic` 前置补丁仍在跑旧版内联代码、且不判空——玩家死亡重生时机甲处于碎片状态，`partModels/boneModels[armorId]` 可为 null，于是抛 `NullReferenceException`（`at WreckagesRespawnLogic_Prefix [0x00076]`）并打断重生流程。工具箱新增「Nebula 重生空引用护盾」：以更高优先级接管该方法，逐残骸判空后走原版 `RespawnLogic`，缺失模型的残骸只跳过自己的复位动画。未装 Nebula 时不挂任何补丁，cfg「兼容护盾/Nebula 重生空引用护盾」可关。
-- **修复 `TickSkillLogic` 判空补丁在 Harmony 下的挂载报错**：旧版转译器给新插入的分支传了 `CodeInstruction` 作为操作数，Harmony 在写回 IL 时抛 `The operand is none of the supported types!`。现在改用 `ILGenerator.DefineLabel()` 生成真实标签（返回点标签在转译前就固定），补丁正常挂载。日志里可看到「TickSkillLogic 判空补丁已挂载」。
-- **新增配置防丢：更新模组不再回默认值**：r2modman 安装/更新模组会删掉整个 `BepInEx\plugins\<模组目录>` 再解压新包，插件目录里的 cfg 也跟着消失（`BepInEx\config` 不受影响）。现在插件目录的 cfg 一旦变化就镜像一份到 `BepInEx\config\<名称>.cfg.bak`（改完 1.5 秒内落盘，退出时再刷一次），启动时若发现插件目录里的 cfg 没了就按时间取最新的 `.bak` 自动恢复，只补新键、旧值原样保留。
-- **新增「状态常驻横幅」**：屏幕底部中央的轻量状态条——无碰撞开启时显示白色「无碰撞开启　按 Alt+W 关闭」，隐藏建筑生效时显示黄色「隐藏建筑：×××　按 Alt+A 切换」；横幅文案实时跟随当前快捷键（cfg 里改键立即生效），纯视觉无声音，两功能全关或回主菜单自动隐藏。
+- **4.3.8 新增「油井自动摆放」（集成进大矿机筛选窗口）**：Ctrl+Shift+T 筛选窗口新增「油井（抽油蓝图）」勾选项——勾选确认后，在全星球每口油井上自动盖章一张「14k 双出口抽油小塔」产线蓝图（萃取器 + 储液罐 + 物流塔 + 分拣器 + 传送带共 14 建筑，以萃取器为锚点逐井刚性平移，**不旋转、无视回归线**，任意纬度不变形不碰撞）；**海平面以下的油井自动跳过**（状态行汇报跳过数）；每口井再配套一座卫星配电站，并用最小生成树 + 中继配电站把全星球油井**连成一张电网**（复用大矿机「矿机间电网中继」机制）。缺料落白影、走原生施工、分帧求解不卡游戏。仿真器实测：20 口井跳过 3 水下、17 口盖章 + 电网（17 配电站 + 31 中继），17 台萃取器原生建成、零异常。
 - **新增「自动黑雾农场」**：Ctrl+Shift+Y（或主窗口「自动农场」页签）弹出收集模式选择窗口——无收集（只摆防御环）/ 配送器全物品收集 / 小塔全物品收集 / 小塔只收集黑雾6材料，四种模式各带真实布局缩略图；点选即在机甲站位生成整环收集农场（整环一体蓝图零断带、高纬度刚性平移不变形、已摆建筑查重跳过、缺料落白影、摆完自动补齐分拣器连接）。
 - **一键领取覆盖 12/7 新增的表面装饰品**：12/7 游戏更新后新增的装饰原型属于「表面装饰」（`DoodadManager.doodads[]`，type 3），此前一键领取只遍历宇宙讯息数组（`messages[]`，type 1），新装饰一个都领不到；现在两个数组都遍历领取，冷却清零同样覆盖表面装饰，按钮与提示文案改为「一键领取全部讯息/装饰品」。黑雾通讯器（type 2）不参与。
 - **自动研究队列：防空转补位 + 应力系统等级文案修正**：常规候选全部卡死时（前沿被黑雾/非官方科技堵住等），自动分析哪些科技还能升级（多级科技未满级、无限科技），按同一排序把升级等级补进队列空位，不再空转；准入完全走原版 CanEnqueueTech（等级上限/队列容量/前置计数原版把关），应力系统独占连排流程不变。「戴森球应力系统」的等级上限跟随游戏当前版本（新版该科技已不足 6 级，等级被拆分），文案与行为均已改为「满级」语义。
@@ -84,6 +78,7 @@
 25. 宇宙讯息辅助（全部标记已找到 / 领取冷却立即完成 / 已找到星图常亮；无快捷键）
 26. 自动黑雾农场（Ctrl+Shift+Y 弹出收集模式选择：防御圈养环 + 配送器/小塔收集环；主窗口「自动农场」页签；默认开）
 27. 戴森球设置计算器（戴森云规划 / 戴森球生成 / 射线角度计算器 / 轨道弹射计算器；目标行星筛选 + 星系评分；UGUI）
+28. 油井自动摆放（集成进大矿机筛选窗口 Ctrl+Shift+T：逐井盖章抽油蓝图 + 跳过水下油井 + 配套电网）
 
 以上功能快捷键都可以自由更改。
 
@@ -275,6 +270,7 @@
 - **完全无补丁**：摆放规划与开采速度统一均为纯运行时调用游戏 API，不挂任何 Harmony 补丁；private 成员走反射访问，兼容 0.10.34+ 的成员可见性强制检查。
 - **开采速度统一 300%**：每次启动摆放时自动把本星球已建成的大矿机「开采速度」统一为 300%（配置文件可调 100~300，设 100 保持原生）；摆放会话期间持续保活（每 2 秒检查、布局结束再统一一次），本轮虚影建成即生效。筛选窗口内的「自动配置当前行星大型采矿机的开采速率300%」按钮可随时手动统一（跨存档很久才补料建成的虚影，点按钮或再启动一次摆放即可修正）。
 - **自动配套卫星配电站**：全球摆放完成后，为每台已落地的大矿机在旁约 6 格自动再摆一座卫星配电站（24 方位 × 单环探测，距离取最远可用值，最远 21m 且不超出配电站供电覆盖半径；原生校验通过即落地、缺料转虚影，全部点位失败则跳过该台，不影响已摆矿机）。可在「快捷键和功能开关」页勾选开关（热键行下方），也可在配置文件关。
+- **油井也在同一窗口**：筛选窗口新增「油井（抽油蓝图）」勾选项，勾选确认后逐井盖章抽油产线蓝图并配套电网（详见功能 28），与固体矿脉大矿机摆放互不影响、可同窗一起确认。
 - **掩埋的矿脉不会摆放大型采矿机**。
 - **行星视图模式下，无法使用此功能**。
 - 快捷键可在游戏内「快捷键修改」页改。
@@ -369,6 +365,17 @@
 
 ![戴森球设置计算器：纬度带光照分布 + 星系评分排行榜](https://raw.githubusercontent.com/miaomiaodouyin/DSPMiaoToolbox/main/images/feature-27-dyson-calculator.png)
 
+### 28. 油井自动摆放（集成进大矿机筛选窗口 Ctrl+Shift+T）
+
+油井摆放和大矿机共用同一个 **Ctrl+Shift+T** 筛选窗口：窗口里新增「**油井（抽油蓝图）**」勾选项，勾选后点**确认**，工具箱就在当前星球**每口油井**上自动盖章一张抽油产线蓝图，并配好电网。气态行星没有油井，勾了也会提示无井可摆。
+
+- **逐井盖章「14k 双出口抽油小塔」蓝图**：每张蓝图 14 个建筑（萃取器 + 储液罐 + 星际物流塔 + 2 分拣器 + 9 传送带），以**萃取器为锚点**对准油井，其余建筑按蓝图相对位置刚性平移落位——**不旋转、无视回归线**，东西向格距按锚点纬度做 1/cos 补偿，任意纬度不变形、不碰撞，跨回归线零跳变。
+- **水面下的油井自动跳过**：按海平面半径（`max(planet.waterHeight, realRadius)`）过滤，井位低于海平面的不摆，状态行汇报「水下跳过 N」。
+- **配套电网（复用大矿机电网中继）**：摆完印章后，每口井在印章背后（避开传送带/物流塔那一侧）扇形探测一座**卫星配电站**罩住萃取器；再把所有配电站坐标建**最小生成树**（球面弧长），超连结距离的树边等距补**中继配电站**，让全星球油井电网合成**一张网**。配电站建成瞬间自动连结距离内的其他电力节点，附近若有你已有的电网也会自动并入。
+- **原生权威校验 + 缺料落白影**：每个点位走游戏原生建造校验，可摆就摆、缺料转虚影（蓝图模式）等物流补建；萃取器自动绑定油井。分帧求解（每帧约 6ms）不卡游戏，摆完弹提示汇报「盖章 N 口 / 配电站 N / 中继 N / 水下跳过 N」。
+- **查重跳过**：井位附近已有建筑（含已摆过的萃取器）自动跳过，重复执行只补缺。
+- 勾选状态写回 `DSPBlueprintOffset.cfg`；快捷键随大矿机筛选窗口（Ctrl+Shift+T，可在「快捷键修改」页改）。
+
 ---
 
 ### 快捷键一览
@@ -395,7 +402,7 @@
 | Ctrl+Shift+X | 星球透视开关 | 关 |
 | 按住 Alt+Y + 左键 | 地下建筑清理（透视时） | — |
 | 按住 Shift+Ctrl + 左键 | 批量拿取传送带货物（含爪子链+上游） | — |
-| Ctrl+Shift+T | 大矿机全球自动摆放（弹出类型筛选窗口，确认后开始） | — |
+| Ctrl+Shift+T | 大矿机全球自动摆放 + 油井自动摆放（弹出类型筛选窗口，确认后开始） | — |
 | Ctrl+Shift+H | 自动研究队列 开/关 | 关 |
 | Ctrl+Shift+Y | 自动黑雾农场 模式选择窗口 | — |
 
@@ -470,6 +477,7 @@ All feature toggles and hotkeys live in the in-game "Miao Blueprint Toolbox" win
 
 ### Recent updates
 
+- **4.3.8 new "Oil well auto-placement" (merged into the giant-miner filter window)**: the Ctrl+Shift+T filter window gains an "Oil wells (pump blueprint)" checkbox — tick it and Confirm, and the toolbox stamps a "14k dual-outlet pump small-tower" production blueprint onto **every oil well** on the planet (extractor + storage tank + interstellar logistics station + 2 sorters + 9 belts = 14 buildings, rigidly translated per well with the **extractor as the anchor**, **no rotation, tropic lines ignored**, no deformation or collision at any latitude); **oil wells below sea level are skipped automatically** (the status line reports the skip count); each well also gets a satellite substation, and a minimum-spanning-tree + relay substations wire **all the planet's oil wells into a single power grid** (reusing the giant-miner "inter-miner power relay" mechanism). Out-of-material spots become ghosts, construction goes through the vanilla pipeline, and solving is frame-sliced so it never stutters. Verified in the simulator: of 20 wells, 3 underwater skipped, 17 stamped + gridded (17 substations + 31 relays), 17 extractors built natively, zero exceptions.
 - **4.3.7 merged "Orbital collector auto-placement" (formerly the standalone DSPGasCollectorPlacer 1.0.0)**: places orbital collector ghosts on evenly-spaced points of the current gas / ice giant's orbit (latitude-band self-avoiding lattice + golden-angle spiral fallback), assembled by construction drones; frame-sliced so it never stutters, with a session guard. **The standalone floating panel and its Ctrl+Shift+G hotkey are gone** — the controls (count 40~494 input + Apply, Start placing / Cancel buttons, planet hint and status line) now live directly in the toolbox main window's "Hotkey settings" page and are driven by buttons; the count is stored in `DSPBlueprintOffset.cfg` under "气态采集站摆放". When the standalone DSPGasCollectorPlacer is installed, the toolbox takes over (disables its floating panel and hotkey) so you operate everything from the toolbox. Wired into both the IMGUI and UGUI render layers. The "Reset all hotkeys" button now sits at the very bottom of this page.
 - **4.3.6 auto research queue fixes (three confirmed bugs, verified by headless A/B simulation)**: ① **The final level of the stress tech was never enqueued** — the demand formula subtracted the current level and then subtracted the "currently researching" tech again, but the in-flight entry is already counted in the queued count, so it was deducted twice: with only the last level left the demand computed to 0 and it never entered the queue, and while researching one level was always missing; it is now `maxLevel - curLevel + 1 - queuedCount`, matching vanilla semantics. ② **Upgrade-fill wrongly excluded "last-level-only" techs** — the `curLevel >= maxLevel` filter also dropped the final level of multi-level techs and every single-level tech, so they were never filled even as the sole candidate; the filter is removed and vanilla `CanEnqueueTech` is the only gate. ③ **Enqueue log level off-by-one** — the logged level was one higher than the level actually enqueued (enqueuing level 1 showed Lv2/2); it now reports the new entry's real level.
 - **4.3.5 code-audit fixes (five confirmed bugs)**: ① **The Nebula respawn shield was never actually installed** — detection matched the r2modman package name "NebulaMultiplayerMod" as a substring, but Nebula's real assembly names are NebulaModel/NebulaNetwork/NebulaPatcher/NebulaWorld, none of which contains it, so detection was always false; it now matches the "Nebula" prefix, making the 4.3.4 multiplayer death-respawn crash fix actually take effect. ② **Tropic belt spacing: old-config direction migration never ran** — BepInEx's Bind saves immediately when binding a new key, so re-reading the "source version" from disk always returned the just-written current version and the pre-1.0.4 reversed defaults (equator 1.6 / pole 1.8) were never corrected; the gate now uses the marker-presence flag captured before binding plus the old marker value adopted at bind time. Configs already stamped by 4.2.72–4.3.4: delete the ConfigVersion line in TropicBeltSpacing.cfg and restart to trigger the correction. ③ **Belt-height / blueprint-offset windows showed mixed languages after a game language switch** — static text (title, axis labels, buttons) was written only at window build time and stayed in the old language while dynamic lines followed every frame; both windows now subscribe to the font-rebuild broadcast and rebuild on language change. ④ **Hotkey parsing now rejects combos with more than 4 modifiers** — the combo fingerprint only encodes the first 4 modifiers, so a 5-modifier combo collided with the "same main key + first 4 modifiers" combo and they shared press state, triggering each other. ⑤ Filter-demolish progress "（失败 N)" paired a full-width Chinese opening bracket with a half-width closing one; brackets are now paired per language.
@@ -539,6 +547,7 @@ To update, just overwrite the DLL. All cfg files are backward compatible; migrat
 25. Cosmic message helpers (mark-all-found / instant collection cooldown / always-on starmap markers; no hotkey)
 26. Auto dark-fog farm (Ctrl+Shift+Y opens the collection-mode picker: defense lure ring + distributor/small-tower collector ring; "Auto farm" tab in the toolbox window; default on)
 27. Dyson sphere settings calculator (swarm planning / sphere generation / ray receiver angles / orbit ejector angles; target-planet selection + galaxy ranking; UGUI)
+28. Oil well auto-placement (merged into the giant-miner filter window Ctrl+Shift+T: per-well pump-blueprint stamping + skip underwater wells + companion power grid)
 
 All of the above hotkeys can be freely changed.
 
@@ -708,6 +717,7 @@ Press **Ctrl+Shift+T** to open the **vein-type filter window** (lists the solid 
 - **Fully patch-free**: both placement planning and mining-speed normalization are pure runtime API calls — no Harmony patches at all; private members are accessed via reflection, compatible with the 0.10.34+ forced member-visibility checks.
 - **Mining speed normalized to 300%**: every sweep start normalizes the "mining speed" of all built giant miners on the planet to 300% (configurable 100–300 in the config file; 100 keeps the vanilla default). It stays alive during the session (checked every 2 seconds and re-normalized when the sweep finishes), so ghosts from this sweep get 300% as soon as they are built. The "Auto-set mining speed of all giant miners on this planet to 300%" button in the filter window normalizes on demand anytime (for ghosts finished long after a save/load, just press the button or start another sweep).
 - **Automatic satellite substation**: after the sweep finishes, each placed giant miner automatically gets a satellite substation placed about 6 grid cells next to it (24 directions × a single outer ring at the farthest usable distance, up to 21 m and never beyond the substation's own power coverage radius; vanilla validation passes → placed, out of materials → ghost, all spots fail → that machine is skipped without affecting the already-placed miners). Toggle it on the "Hotkeys & Toggles" tab (right below the placer hotkey row) or in the config file.
+- **Oil wells in the same window**: the filter window gains an "Oil wells (pump blueprint)" checkbox — tick and Confirm to stamp a pump-production blueprint per well and wire the companion grid (see feature 28); independent of the solid-vein giant-miner sweep, both can be confirmed together in one window.
 - **Buried veins do not get a giant miner placed on them.**
 - **This feature is unavailable in planet view.**
 - The hotkey is editable on the "Hotkeys & Toggles" tab.
@@ -794,6 +804,17 @@ The toolbox main window's "Dyson sphere settings" tab holds four calculator sub-
 
 ![Dyson sphere settings calculator: latitude-band light distribution + galaxy ranking](https://raw.githubusercontent.com/miaomiaodouyin/DSPMiaoToolbox/main/images/feature-27-dyson-calculator.png)
 
+### 28. Oil well auto-placement (merged into the giant-miner filter window Ctrl+Shift+T)
+
+Oil wells share the same **Ctrl+Shift+T** filter window as the giant miners: the window gains an "**Oil wells (pump blueprint)**" checkbox. Tick it and click **Confirm**, and the toolbox stamps a pump-production blueprint onto **every oil well** on the current planet and wires up the power grid. Gas giants have no oil wells, so ticking it there just reports "no wells to place".
+
+- **Per-well "14k dual-outlet pump small-tower" blueprint**: each blueprint has 14 buildings (extractor + storage tank + interstellar logistics station + 2 sorters + 9 belts). The **extractor is the anchor** aligned to the well; the rest are rigidly translated to their blueprint-relative positions — **no rotation, tropic lines ignored**, east-west grid pitch compensated by 1/cos(anchor latitude), so nothing deforms or collides at any latitude and there is zero jitter across tropic lines.
+- **Underwater wells skipped automatically**: filtered by sea-level radius (`max(planet.waterHeight, realRadius)`); wells below sea level are not placed, and the status line reports "skipped N underwater".
+- **Companion power grid (reuses the giant-miner power relay)**: after stamping, each well gets a **satellite substation** probed in a fan behind the stamp (on the side away from the belts/logistics station) covering the extractor; then all substation coordinates are wired with a **minimum spanning tree** (spherical arc length), and tree edges longer than the connection distance get evenly-spaced **relay substations**, merging the whole planet's oil-well grid into **one network**. Substations auto-connect to nearby power nodes the instant they finish, so an existing grid nearby is merged in automatically.
+- **Vanilla-authoritative validation + ghosts when out of materials**: every spot runs the game's native build check — legal spots are built, out-of-material spots become ghosts (blueprint mode) for logistics to finish; extractors auto-bind to their well. Frame-sliced solving (~6 ms per frame) never stutters; a popup reports "stamped N wells / N substations / N relays / N skipped underwater" when done.
+- **Dedup skip**: wells with nearby existing buildings (including already-placed extractors) are skipped, so re-running only fills the gaps.
+- The checkbox state is written to `DSPBlueprintOffset.cfg`; the hotkey follows the giant-miner filter window (Ctrl+Shift+T, editable on the "Hotkeys & Toggles" tab).
+
 ---
 
 ### Hotkeys
@@ -820,7 +841,7 @@ The toolbox main window's "Dyson sphere settings" tab holds four calculator sub-
 | Ctrl+Shift+X | Planet x-ray toggle | off |
 | Hold Alt+Y + left-click | Underground cleaner (x-ray on) | — |
 | Hold Shift+Ctrl + left-click | Belt cargo grab (incl. sorter chains + upstream) | — |
-| Ctrl+Shift+T | Giant miner global placer (opens the vein-type filter window; starts on confirm) | — |
+| Ctrl+Shift+T | Giant miner global placer + oil well auto-placement (opens the vein-type filter window; starts on confirm) | — |
 | Ctrl+Shift+H | Auto research queue on/off | off |
 | Ctrl+Shift+Y | Auto dark-fog farm — collection-mode picker | — |
 
