@@ -47,6 +47,9 @@ namespace DSPBlueprintOffset
         private static System.Diagnostics.Stopwatch _beatSw; // 4.2.72 心跳日志计时（2s，独立于气泡）
         private static bool _logOnce;
 
+        // 最近一次摆放的配电统计（覆盖共享诊断用；Finish 时写入）
+        internal static int LastStationPlaced, LastStationFailed, LastRelayPlaced, LastRelayFailed, LastStationSkippedCovered;
+
         /// <summary>绑定 cfg（由 BlueprintOffsetPlugin.Awake 调用，config = DSPBlueprintOffset.cfg）。</summary>
         internal static void Init(ConfigFile cfg)
         {

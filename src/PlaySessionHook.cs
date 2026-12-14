@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
+using UnityEngine;
 
 namespace DSPBlueprintOffset
 {
@@ -135,6 +136,130 @@ namespace DSPBlueprintOffset
             sb.Append(",\"instantBuild\":").Append(InstantBuildFeature.Enabled ? "true" : "false");
             sb.Append('}');
             return sb.ToString();
+        }
+
+        /// <summary>覆盖校验：每台已建成大矿机到最近卫星配电站(2212，含虚影)的弦距是否≤供电覆盖半径。
+        /// 验证「覆盖贪心」既省配电站又不漏供电。返回 miners/subs/covered/uncovered/maxDist。</summary>
+        public static string PlayGmCoverage()
+        {
+            if (!GameMain.isRunning || GameMain.data == null) return NoSave();
+            PlanetFactory f = F();
+            if (f == null) return "{\"status\":\"no-factory\"}";
+            int gmId = 0;
+            try { ItemProto it = GiantMinerResolver.Find(); if (it != null) gmId = it.ID; } catch { }
+            if (gmId <= 0) return "{\"status\":\"no-gm-item\"}";
+            float coverR = 26.5f;
+            try { ItemProto st = LDB.items.Select(2212); if (st != null && st.prefabDesc != null && st.prefabDesc.powerCoverRadius > 0f) coverR = st.prefabDesc.powerCoverRadius; } catch { }
+            var subs = new List<Vector3>();
+            for (int i = 1; i < f.entityCursor && i < f.entityPool.Length; i++)
+            { var e = f.entityPool[i]; if (e.id == i && e.protoId == 2212) subs.Add(e.pos); }
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            { var pd = f.prebuildPool[i]; if (pd.id == i && !pd.isDestroyed && pd.protoId == 2212) subs.Add(pd.pos); }
+            int miners = 0, covered = 0, uncovered = 0; float maxD = 0f, minD = float.MaxValue;
+            // 矿机位置：实体 + 虚影（虚影位置即最终位置，覆盖是位置关系，建成前后一致）
+            var minerPos = new List<Vector3>();
+            for (int i = 1; i < f.entityCursor && i < f.entityPool.Length; i++)
+            { var e = f.entityPool[i]; if (e.id == i && e.protoId == gmId) minerPos.Add(e.pos); }
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            { var pd = f.prebuildPool[i]; if (pd.id == i && !pd.isDestroyed && pd.protoId == gmId) minerPos.Add(pd.pos); }
+            for (int m = 0; m < minerPos.Count; m++)
+            {
+                Vector3 mp = minerPos[m];
+                miners++;
+                float best = float.MaxValue;
+                for (int s = 0; s < subs.Count; s++) { float d = (mp - subs[s]).magnitude; if (d < best) best = d; }
+                if (best <= coverR + 0.5f) covered++; else uncovered++;
+                if (best > maxD) maxD = best;
+                if (best < minD) minD = best;
+            }
+            return "{\"status\":\"ok\",\"miners\":" + miners + ",\"subs\":" + subs.Count +
+                   ",\"covered\":" + covered + ",\"uncovered\":" + uncovered +
+                   ",\"coverR\":" + coverR.ToString("F1") +
+                   ",\"maxDist\":" + (miners > 0 ? maxD.ToString("F1") : "0") +
+                   ",\"minDist\":" + (miners > 0 ? minD.ToString("F1") : "0") +
+                   ",\"stationPlaced\":" + GiantMinerPlacerFeature.LastStationPlaced +
+                   ",\"relayPlaced\":" + GiantMinerPlacerFeature.LastRelayPlaced +
+                   ",\"stationSkippedCovered\":" + GiantMinerPlacerFeature.LastStationSkippedCovered + "}";
+        }
+
+        /// <summary>矿机间距分布诊断：统计两两弦距 ≤2*coverR(可共享一座配电站) 的矿机对数，
+        /// 以及最近邻距离分布。判断覆盖共享是否有空间。</summary>
+        public static string PlayGmSpacing()
+        {
+            if (!GameMain.isRunning || GameMain.data == null) return NoSave();
+            PlanetFactory f = F();
+            if (f == null) return "{\"status\":\"no-factory\"}";
+            int gmId = 0;
+            try { ItemProto it = GiantMinerResolver.Find(); if (it != null) gmId = it.ID; } catch { }
+            if (gmId <= 0) return "{\"status\":\"no-gm-item\"}";
+            float coverR = 26.5f;
+            try { ItemProto st = LDB.items.Select(2212); if (st != null && st.prefabDesc != null && st.prefabDesc.powerCoverRadius > 0f) coverR = st.prefabDesc.powerCoverRadius; } catch { }
+            var mp = new List<Vector3>();
+            for (int i = 1; i < f.entityCursor && i < f.entityPool.Length; i++)
+            { var e = f.entityPool[i]; if (e.id == i && e.protoId == gmId) mp.Add(e.pos); }
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            { var pd = f.prebuildPool[i]; if (pd.id == i && !pd.isDestroyed && pd.protoId == gmId) mp.Add(pd.pos); }
+            int n = mp.Count;
+            int shareablePairs = 0; float sumNN = 0f; float minNN = float.MaxValue, maxNN = 0f;
+            int nnLe53 = 0;
+            for (int i = 0; i < n; i++)
+            {
+                float nn = float.MaxValue;
+                for (int j = 0; j < n; j++)
+                {
+                    if (i == j) continue;
+                    float d = (mp[i] - mp[j]).magnitude;
+                    if (d < nn) nn = d;
+                    if (i < j && d <= 2f * coverR) shareablePairs++;
+                }
+                if (nn < float.MaxValue) { sumNN += nn; if (nn < minNN) minNN = nn; if (nn > maxNN) maxNN = nn; if (nn <= 2f * coverR) nnLe53++; }
+            }
+            return "{\"status\":\"ok\",\"miners\":" + n + ",\"coverR\":" + coverR.ToString("F1") +
+                   ",\"shareablePairs\":" + shareablePairs +
+                   ",\"minersWithShareableNN\":" + nnLe53 +
+                   ",\"avgNN\":" + (n > 0 ? (sumNN / n).ToString("F1") : "0") +
+                   ",\"minNN\":" + (n > 0 ? minNN.ToString("F1") : "0") +
+                   ",\"maxNN\":" + (n > 0 ? maxNN.ToString("F1") : "0") + "}";
+        }
+
+        /// <summary>拆除本星球所有大矿机+卫星配电站(2212)（实体+虚影），还原干净星球用于覆盖共享正向测试。
+        /// 测试专用：考试脚本备份/恢复存档，拆除不永久影响用户存档。</summary>
+        public static string PlayGmReset()
+        {
+            PlanetFactory f = F();
+            if (f == null) return NoSave();
+            int gmId = 0;
+            try { ItemProto it = GiantMinerResolver.Find(); if (it != null) gmId = it.ID; } catch { }
+            var set = new HashSet<int> { 2212 };
+            if (gmId > 0) set.Add(gmId);
+            var preIds = new List<int>();
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            { var pd = f.prebuildPool[i]; if (pd.id == i && !pd.isDestroyed && set.Contains(pd.protoId)) preIds.Add(i); }
+            for (int k = preIds.Count - 1; k >= 0; k--) { try { f.RemovePrebuildWithComponents(preIds[k]); } catch { } }
+            var entIds = new List<int>();
+            for (int i = 1; i < f.entityCursor && i < f.entityPool.Length; i++)
+            { var e = f.entityPool[i]; if (e.id == i && set.Contains(e.protoId)) entIds.Add(i); }
+            int removed = 0;
+            for (int k = entIds.Count - 1; k >= 0; k--) { try { f.RemoveEntityWithComponents(entIds[k], false); removed++; } catch { } }
+            return "{\"status\":\"ok\",\"preRemoved\":" + preIds.Count + ",\"entRemoved\":" + removed + "}";
+        }
+
+        /// <summary>只启动大矿机摆放（排除油井，避免油井蓝图额外配电站干扰覆盖校验）。</summary>
+        public static string PlayGmOnly()
+        {
+            if (!GameMain.isRunning || GameMain.data == null) return NoSave();
+            var filter = new HashSet<int>();
+            foreach (EVeinType v in Enum.GetValues(typeof(EVeinType))) if (v != EVeinType.Oil) filter.Add((int)v);
+            bool started = false; string err = null;
+            try
+            {
+                MethodInfo mi = typeof(GiantMinerPlacerFeature).GetMethod("StartJob", BindingFlags.NonPublic | BindingFlags.Static);
+                if (mi != null) { mi.Invoke(null, new object[] { filter }); started = GmJob() != null; }
+                else err = "StartJob not found";
+            }
+            catch (Exception e) { err = e.InnerException != null ? e.InnerException.Message : e.Message; }
+            return "{\"status\":\"ok\",\"gmRunning\":" + (started ? "true" : "false") +
+                   (err != null ? ",\"error\":" + Q(err) : "") + "}";
         }
 
         /// <summary>原生存档到当前存档名（继续游玩的 _lastexit_ 或用户选中的存档）。</summary>

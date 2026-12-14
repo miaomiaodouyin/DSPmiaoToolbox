@@ -45,6 +45,32 @@ namespace DSPBlueprintOffset
             return p != null ? p.factory : null;
         }
 
+        /// <summary>诊断：枚举全部电力节点物品的真实覆盖半径/连结距离（核实卫星配电站数值用）。</summary>
+        public static string PowerNodeInfo()
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\"nodes\":[");
+            bool first = true;
+            ItemProto[] items = LDB.items.dataArray;
+            for (int i = 0; i < items.Length; i++)
+            {
+                var it = items[i];
+                if (it == null || it.prefabDesc == null) continue;
+                var d = it.prefabDesc;
+                if (!d.isPowerNode) continue;
+                if (!first) sb.Append(',');
+                first = false;
+                sb.Append("{\"id\":").Append(it.ID)
+                  .Append(",\"name\":").Append(Q(it.name))
+                  .Append(",\"gen\":").Append(d.isPowerGen ? "true" : "false")
+                  .Append(",\"cover\":").Append(d.powerCoverRadius.ToString("0.##"))
+                  .Append(",\"conn\":").Append(d.powerConnectDistance.ToString("0.##"))
+                  .Append('}');
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
         /// <summary>当前星球 / 工厂就绪状态 + 油井数。</summary>
         public static string OilWhereAmI()
         {

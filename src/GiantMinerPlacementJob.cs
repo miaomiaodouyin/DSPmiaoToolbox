@@ -182,10 +182,14 @@ internal sealed class GiantMinerPlacementJob
     private readonly List<Pose> _stationDonePoses = new List<Pose>(64); // 已落地配电站位姿（OBB 防互叠）
     private int _stationIdx;                    // 当前处理的矿机下标
     private int _stationTry;                    // 当前矿机已尝试的探测点位数（分帧恢复用）
-    private int _stationYawHint;                // 上一台成功的方位角（下一台优先同方位）
     private int _stationPlaced, _stationFailed;
     private bool _stationFlattened;             // 当前矿机已为配电站铺过一次地基（防无限重试）
     private int _stationFlatWait;               // 配电站垫块铺设后的冷却帧数（等地形碰撞体重建）
+    // —— 覆盖共享（4.4.1：配电站覆盖半径 26.5m 远大于矿机间距，一座可罩多台矿机；不再每台各摆一座） ——
+    private bool[] _minerCovered;               // 每台已落地矿机是否已被某座配电站覆盖（覆盖半径内）
+    private float _stationCoverR;               // 配电站供电覆盖半径（PrefabDesc.powerCoverRadius，实测 26.5m）
+    private List<Vector3> _stationCandidates;   // 当前矿机的配电站候选落点（按「能罩最多未覆盖矿机」降序：矿机对中点优先，环形兜底）
+    private int _stationSkippedCovered;         // 因已被覆盖而跳过的矿机数（诊断：省下的配电站）
 
     // —— 电网中继（配电站间自动补中继成网；游戏在节点建成时自动连结连结距离内的节点，无需显式接线） ——
     private readonly bool _gridRelay;            // cfg「矿机间电网中继」
@@ -1621,23 +1625,35 @@ internal sealed class GiantMinerPlacementJob
             _tool.handItem = _stationItem;
             _tool.handPrefabDesc = _stationDesc;
         }
-        // 探测距离：6m 起步环形外推。上限 = min(基础 9m + 12m 外推, 配电站覆盖半径 - 1.5m)——
-        // 用户设定：只保留大环——单环探测，距离取最远可用值（≤供电覆盖半径-1.5 保证矿机电弧可达），
-        // 小环（贴近矿机 6m）不再探测。
-        float distMax = StationDistMax;
-        if (_stationDesc != null && _stationDesc.powerCoverRadius > distMax)
+        // 覆盖共享（4.4.1）：卫星配电站供电覆盖半径实测 26.5m，远大于矿机间距——一座可罩多台矿机。
+        // 不再「每台矿机各摆一座」，改为：已被既有配电站覆盖的矿机跳过；为未覆盖矿机选「能罩最多
+        // 未覆盖矿机」的方位落一座，落定后把覆盖半径内的矿机全部标记已覆盖。配电站数≈簇数而非矿机数。
+        if (_minerCovered == null || _minerCovered.Length != _placedPos.Count)
         {
-            distMax = Mathf.Min(StationDistMax + 12f, _stationDesc.powerCoverRadius - 1.5f);
+            _minerCovered = new bool[_placedPos.Count];
+            _stationCoverR = _stationDesc != null && _stationDesc.powerCoverRadius > 0f ? _stationDesc.powerCoverRadius : 26.5f;
         }
-        int distCount = 1; // 单环（大环）
-        int tries = StationYawCount * distCount;
+        // 探测距离：单环大环。尽量取远（覆盖半径-1.5，保证本矿机仍在覆盖内）以最大化罩到邻矿机；
+        // 基准 21m 用于 clears 大矿机长条机身的 OBB。无覆盖数据时回退 21m。
+        float distMax = StationDistMax + 12f; // 21m
+        if (_stationDesc != null && _stationDesc.powerCoverRadius > distMax + 1.5f)
+            distMax = _stationDesc.powerCoverRadius - 1.5f; // 实测 26.5-1.5=25m
         int n = 0;
         while (_stationIdx < _placedPos.Count && n < StationProbesPerCall)
         {
+            // 已被既有配电站覆盖 → 跳过（省一座配电站，也少一个电网中继节点）
+            if (_minerCovered[_stationIdx])
+            {
+                _stationSkippedCovered++;
+                _stationIdx++; _stationTry = 0; _stationCandidates = null; _stationFlattened = false;
+                continue;
+            }
             Vector3 mpos = _placedPos[_stationIdx];
-            int yawIdx = (_stationYawHint + _stationTry) % StationYawCount; // 成功方位优先（矿脉簇分布常成片）；hint 只存方位索引
-            float dist = distMax; // 只探大环
-            Vector3 spos = StationSpot(mpos, yawIdx * (360f / StationYawCount), dist);
+            // 当前矿机首次探测：生成候选落点（与邻近未覆盖矿机的中点优先——一座罩两台；环形兜底），
+            // 按「能罩多少未覆盖矿机」降序。中点共享是省配电站的关键（矿机间距≤2*覆盖半径即可共址）。
+            if (_stationCandidates == null) BuildStationCandidates(mpos, distMax, _stationCoverR);
+            int tries = _stationCandidates.Count;
+            Vector3 spos = _stationCandidates[_stationTry % tries];
             bool ok = TryPlaceStation(spos);
             n++;
             _stationTry++;
@@ -1645,11 +1661,12 @@ internal sealed class GiantMinerPlacementJob
             {
                 if (ok)
                 {
-                    _stationPlaced++; _stationYawHint = yawIdx; _stationDonePos.Add(spos); _stationDonePoses.Add(new Pose(spos, Maths.SphericalRotation(spos, 0f))); _stationPosList.Add(spos); // 成功方位提示给下一台（矿脉簇分布常成片，少探测）
+                    _stationPlaced++; _stationDonePos.Add(spos); _stationDonePoses.Add(new Pose(spos, Maths.SphericalRotation(spos, 0f))); _stationPosList.Add(spos);
+                    MarkCovered(spos, _stationCoverR); // 覆盖半径内的矿机（含本台）全部标记已覆盖
                 }
                 else if (!_stationFlattened && TryFlattenUnderStation(mpos, distMax))
                 {
-                    // 大环全泡水/坡陡（湖边沙洲矿机）：自动铺一块露出海平面的地基后原地重探。
+                    // 候选全泡水/坡陡（湖边沙洲矿机）：自动铺一块露出海平面的地基后原地重探。
                     // 铺完必须本帧收工并进入冷却（见 DoPlaceStations 开头），下一帧续探
                     _stationFlattened = true;
                     _stationTry = 0;
@@ -1659,15 +1676,17 @@ internal sealed class GiantMinerPlacementJob
                 else
                 {
                     _stationFailed++;
-                    DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[配电站] 矿机#{_stationIdx} pos={mpos} 周边 {distMax:F1}m 环无可用位置（铺地基后仍失败/无法铺/矿脉占位），该台跳过");
+                    DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[配电站] 矿机#{_stationIdx} pos={mpos} 候选 {tries} 处均无可用位置（铺地基后仍失败/无法铺/矿脉占位），该台跳过");
                 }
                 _stationIdx++;
                 _stationTry = 0;
+                _stationCandidates = null;
                 _stationFlattened = false;
             }
         }
         if (_stationIdx >= _placedPos.Count)
         {
+            DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[配电站] 覆盖共享：矿机 {_placedPos.Count} 台 → 配电站 {_stationPlaced} 座（跳过已覆盖 {_stationSkippedCovered} 台，失败 {_stationFailed}），覆盖半径 {_stationCoverR:F1}m");
             if (_gridRelay && _stationPosList.Count > 1)
             {
                 _phase = Phase.GridLink;
@@ -1675,6 +1694,60 @@ internal sealed class GiantMinerPlacementJob
             }
             else Finish();
         }
+    }
+
+    /// <summary>覆盖半径内（弦距≤coverR）的未覆盖矿机计数——用于给方位打分（贪心最大覆盖）。</summary>
+    private int CountUncoveredNear(Vector3 spos, float coverR)
+    {
+        int c = 0; float r2 = coverR * coverR;
+        for (int i = 0; i < _placedPos.Count; i++)
+            if (!_minerCovered[i] && (_placedPos[i] - spos).sqrMagnitude <= r2) c++;
+        return c;
+    }
+
+    /// <summary>把覆盖半径内的矿机全部标记已覆盖（落定一座配电站后调用，含本台）。</summary>
+    private void MarkCovered(Vector3 spos, float coverR)
+    {
+        float r2 = coverR * coverR;
+        for (int i = 0; i < _placedPos.Count; i++)
+            if (!_minerCovered[i] && (_placedPos[i] - spos).sqrMagnitude <= r2) _minerCovered[i] = true;
+    }
+
+    /// <summary>生成当前矿机的配电站候选落点，按「能罩多少未覆盖矿机」降序：
+    /// ① 与邻近未覆盖矿机（弦距≤2*coverR）的中点——一座同时罩两台（共享关键）；
+    /// ② 环形兜底（24 方位 × distMax，clears 矿机长条机身 OBB）。中点若压矿脉/泡水由 TryPlaceStation 否决，自动退到环形。</summary>
+    private void BuildStationCandidates(Vector3 mpos, float distMax, float coverR)
+    {
+        var cand = new List<Vector3>();
+        var score = new List<int>();
+        float share2 = (2f * coverR) * (2f * coverR);
+        // ① 矿机对中点（覆盖≥2 台，优先）
+        for (int j = 0; j < _placedPos.Count; j++)
+        {
+            if (_minerCovered[j]) continue;
+            Vector3 o = _placedPos[j];
+            if ((o - mpos).sqrMagnitude > share2) continue;
+            Vector3 mid = (mpos + o) * 0.5f;
+            if (mid.sqrMagnitude < 1e-6f) continue;
+            mid = mid.normalized * _realRadius;
+            cand.Add(mid); score.Add(CountUncoveredNear(mid, coverR));
+        }
+        // ② 环形兜底（覆盖≥1 台）
+        for (int y = 0; y < StationYawCount; y++)
+        {
+            Vector3 sp = StationSpot(mpos, y * (360f / StationYawCount), distMax);
+            cand.Add(sp); score.Add(CountUncoveredNear(sp, coverR));
+        }
+        // 按覆盖数降序插入排序（n≤24+邻矿机数，很小）
+        _stationCandidates = new List<Vector3>(cand.Count);
+        var order = new List<int>();
+        for (int a = 0; a < cand.Count; a++)
+        {
+            int b = order.Count - 1;
+            while (b >= 0 && score[order[b]] < score[a]) b--;
+            order.Insert(b + 1, a);
+        }
+        for (int k = 0; k < order.Count; k++) _stationCandidates.Add(cand[order[k]]);
     }
 
     /// <summary>矿机旁环形探测点：切平面偏移 dist 后投影回球面。</summary>
@@ -2098,6 +2171,11 @@ internal sealed class GiantMinerPlacementJob
             }
         }
         GiantMinerPlacerFeature.NormalizeMiningSpeeds(_planet); // 布局结束再统一一次：覆盖本轮虚影已建成但启动时的统一未覆盖到的
+        GiantMinerPlacerFeature.LastStationPlaced = _stationPlaced;
+        GiantMinerPlacerFeature.LastStationFailed = _stationFailed;
+        GiantMinerPlacerFeature.LastRelayPlaced = _relayPlaced;
+        GiantMinerPlacerFeature.LastRelayFailed = _relayFailed;
+        GiantMinerPlacerFeature.LastStationSkippedCovered = _stationSkippedCovered;
         _finished = true;
     }
 
