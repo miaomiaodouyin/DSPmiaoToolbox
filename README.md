@@ -336,7 +336,7 @@
 
 **游戏内模式选择窗口**（Ctrl+Shift+Y，四个模式各带真实布局缩略图）：
 
-![自动黑雾农场模式选择窗口：①无收集（只摆防御环）②配送器全物品收集 ③小塔全物品收集 ④小塔只收集黑雾6材料](images/feature-26-mode-select.png)
+![自动黑雾农场模式选择窗口：①无收集（只摆防御环）②配送器全物品收集 ③小塔全物品收集 ④小塔只收集黑雾6材料](https://raw.githubusercontent.com/miaomiaodouyin/DSPMiaoToolbox/main/images/feature-26-mode-select.png)
 
 **实际摆放效果**（整环收集农场，圈养环激光塔 + 整环收集建筑全景）：
 
