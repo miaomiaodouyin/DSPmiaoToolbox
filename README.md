@@ -22,6 +22,7 @@
 ---
 
 ### 最近更新
+- **4.3.9 自动航路页签：列表加长 + 全量列出 + 开关即时生效**：航路列表一次可见从 16 行加到 **36 行**（整页 528→848px，屏矮或界面放大时按屏幕高度自动收窄、最少留 6 行，窗口不会跑出屏外）；行数不再固定，**按实际条数动态补建行**（硬上限 400），标题显示「自有航路（共 N 条）」或「（shown / total，可滚动）」，全部航路都能翻到。修复「**忽略气态采集站开关点了没反应**」：原先开关只改配置，真正的配发要等下一个 30 秒自动周期（且「自动配发」默认关着就永远等不到），现在**开关一动当帧就重算**——关掉忽略，采集站供给的航路当场补上；打开忽略，当场收回。
 - **4.3.8 新增「油井自动摆放」（集成进大矿机筛选窗口）**：Ctrl+Shift+T 筛选窗口新增「油井（抽油蓝图）」勾选项——勾选确认后，在全星球每口油井上自动盖章一张「14k 双出口抽油小塔」产线蓝图（萃取器 + 储液罐 + 物流塔 + 分拣器 + 传送带共 14 建筑，以萃取器为锚点逐井刚性平移，**不旋转、无视回归线**，任意纬度不变形不碰撞）；**海平面以下的油井自动跳过**（状态行汇报跳过数）；每口井再配套一座卫星配电站，并用最小生成树 + 中继配电站把全星球油井**连成一张电网**（复用大矿机「矿机间电网中继」机制）。缺料落白影、走原生施工、分帧求解不卡游戏。仿真器实测：20 口井跳过 3 水下、17 口盖章 + 电网（17 配电站 + 31 中继），17 台萃取器原生建成、零异常。
 - **新增「自动黑雾农场」**：Ctrl+Shift+Y（或主窗口「自动农场」页签）弹出收集模式选择窗口——无收集（只摆防御环）/ 配送器全物品收集 / 小塔全物品收集 / 小塔只收集黑雾6材料，四种模式各带真实布局缩略图；点选即在机甲站位生成整环收集农场（整环一体蓝图零断带、高纬度刚性平移不变形、已摆建筑查重跳过、缺料落白影、摆完自动补齐分拣器连接）。
 - **一键领取覆盖 12/7 新增的表面装饰品**：12/7 游戏更新后新增的装饰原型属于「表面装饰」（`DoodadManager.doodads[]`，type 3），此前一键领取只遍历宇宙讯息数组（`messages[]`，type 1），新装饰一个都领不到；现在两个数组都遍历领取，冷却清零同样覆盖表面装饰，按钮与提示文案改为「一键领取全部讯息/装饰品」。黑雾通讯器（type 2）不参与。
@@ -79,7 +80,7 @@
 26. 自动黑雾农场（Ctrl+Shift+Y 弹出收集模式选择：防御圈养环 + 配送器/小塔收集环；主窗口「自动农场」页签；默认开）
 27. 戴森球设置计算器（戴森云规划 / 戴森球生成 / 射线角度计算器 / 轨道弹射计算器；目标行星筛选 + 星系评分；UGUI）
 28. 油井自动摆放（集成进大矿机筛选窗口 Ctrl+Shift+T：逐井盖章抽油蓝图 + 跳过水下油井 + 配套电网）
-29. 自动航路（合并独立版 DSPAutoRoute 为工具箱「自动航路」页签：给星际物流塔自动配发航路、调度倍率 1~10 拉长派船间隔、忽略采集站开关、一键恢复官方默认；默认关）
+29. 自动航路（工具箱第 5 页签「自动航路」，合并独立版 DSPAutoRoute：按当前供需自动增删星际物流塔航路、调度倍率 1~10 拉长派船间隔、忽略气态采集站开关、一键恢复官方默认；只动自建的 [auto] 航路，手动航路永不删；航路列表全量列出；开关一动立刻重算；默认关）
 
 以上功能快捷键都可以自由更改。
 
@@ -379,6 +380,21 @@
 
 ---
 
+### 29. 自动航路（工具箱第 5 页签，原独立版 DSPAutoRoute 合并版）
+
+工具箱主窗口第 5 个页签「**自动航路**」。没有快捷键、没有独立浮窗——入口只有页签上的两个按钮和两个开关。
+
+- **它做什么**：扫描全星系星际物流塔的供需，对「同一物品有星球产出、另有星球在要」的组合，自动在 `GalacticTransport.astro2astroRoutes` 里增删**星际航路**（星际塔之间直接派船，不经中转）。**只增删自己创建的 `[auto]` 航路**，你手动连的航路一条都不动。
+- **立即配发（左按钮）**：按当前供需跑一轮，缺的补、多余的删；结果行汇报「新增 N / 移除 M」。
+- **一键回官方（右按钮）**：清除全部 `[auto]` 航路、调度倍率归 1、自动关——一条命令回到原版状态，手动航路照旧。
+- **自动配发（开关，默认关）**：打开后每 30 秒（1800 tick）自动跑一轮，只动自有航路。**打开的那一刻会先立刻跑一轮**，不用等周期。
+- **忽略气态采集站（开关，默认开）**：开着时采集站**不当供应源**（它们只负责把气态/轨道资源凑成一队发回来），关掉就让它们也直接参与星际配对。注意「忽略」只是不当供应源，≠ 不去气态拿货——需求侧点满照样有航路。**这个开关一动会立刻重算一轮**，当场就能看到航路增减。
+- **轮询倍率 1~10**：只放慢物流塔的**派船轮询间隔**（原生 `FramingDispatchTime` 的取模周期 ×N），不改航线本身、不改运输量；越大越省 CPU，代价是船出发得慢。1 = 原生。
+- **航路列表**：一次可见 36 行、整页 848px（屏矮/界面放大时自动收窄，最少 6 行）；**按实际条数动态补行（硬上限 400）**，标题显示「自有航路（共 N 条）」或「（N / M，可滚动）」，每行是「供应星球 → 需求星球 · 物品名」——全部自有航路都能翻到。
+- **配置与让位**：三项设置存在 `DSPBlueprintOffset.cfg` 的「自动航路/AutoRoute」下；若你还装着独立版 DSPAutoRoute，本页签自动退化为只读展示（避免两份逻辑各自增删航路）。
+
+---
+
 ### 快捷键一览
 
 | 快捷键 | 功能 | 默认 |
@@ -477,7 +493,7 @@ All feature toggles and hotkeys live in the in-game "Miao Blueprint Toolbox" win
 ---
 
 ### Recent updates
-
+- **4.3.9 Auto route tab: longer list, everything listed, toggles take effect immediately**: the route list now shows **36 rows at once** (was 16; page height 528 → 848 px, and on short screens or with UI scaling it shrinks to fit the screen height, keeping at least 6 rows so the window never leaves the screen); row widgets are no longer fixed — they are **built on demand for the actual route count** (hard cap 400), and the caption reads "own routes (N total)" or "(shown / total, scrollable)", so **every** auto route can be reached. Fixed "**the ignore-gas-collector toggle did nothing**": it used to only write config while the actual pass waited for the next 30-second cycle (and with auto-assign off by default that cycle never came) — now **flipping a toggle runs a pass in the same frame**: turn the ignore off and the collector-supplied routes appear at once; turn it back on and they are withdrawn at once.
 - **4.3.8 new "Oil well auto-placement" (merged into the giant-miner filter window)**: the Ctrl+Shift+T filter window gains an "Oil wells (pump blueprint)" checkbox — tick it and Confirm, and the toolbox stamps a "14k dual-outlet pump small-tower" production blueprint onto **every oil well** on the planet (extractor + storage tank + interstellar logistics station + 2 sorters + 9 belts = 14 buildings, rigidly translated per well with the **extractor as the anchor**, **no rotation, tropic lines ignored**, no deformation or collision at any latitude); **oil wells below sea level are skipped automatically** (the status line reports the skip count); each well also gets a satellite substation, and a minimum-spanning-tree + relay substations wire **all the planet's oil wells into a single power grid** (reusing the giant-miner "inter-miner power relay" mechanism). Out-of-material spots become ghosts, construction goes through the vanilla pipeline, and solving is frame-sliced so it never stutters. Verified in the simulator: of 20 wells, 3 underwater skipped, 17 stamped + gridded (17 substations + 31 relays), 17 extractors built natively, zero exceptions.
 - **4.3.7 merged "Orbital collector auto-placement" (formerly the standalone DSPGasCollectorPlacer 1.0.0)**: places orbital collector ghosts on evenly-spaced points of the current gas / ice giant's orbit (latitude-band self-avoiding lattice + golden-angle spiral fallback), assembled by construction drones; frame-sliced so it never stutters, with a session guard. **The standalone floating panel and its Ctrl+Shift+G hotkey are gone** — the controls (count 40~494 input + Apply, Start placing / Cancel buttons, planet hint and status line) now live directly in the toolbox main window's "Hotkey settings" page and are driven by buttons; the count is stored in `DSPBlueprintOffset.cfg` under "气态采集站摆放". When the standalone DSPGasCollectorPlacer is installed, the toolbox takes over (disables its floating panel and hotkey) so you operate everything from the toolbox. Wired into both the IMGUI and UGUI render layers. The "Reset all hotkeys" button now sits at the very bottom of this page.
 - **4.3.6 auto research queue fixes (three confirmed bugs, verified by headless A/B simulation)**: ① **The final level of the stress tech was never enqueued** — the demand formula subtracted the current level and then subtracted the "currently researching" tech again, but the in-flight entry is already counted in the queued count, so it was deducted twice: with only the last level left the demand computed to 0 and it never entered the queue, and while researching one level was always missing; it is now `maxLevel - curLevel + 1 - queuedCount`, matching vanilla semantics. ② **Upgrade-fill wrongly excluded "last-level-only" techs** — the `curLevel >= maxLevel` filter also dropped the final level of multi-level techs and every single-level tech, so they were never filled even as the sole candidate; the filter is removed and vanilla `CanEnqueueTech` is the only gate. ③ **Enqueue log level off-by-one** — the logged level was one higher than the level actually enqueued (enqueuing level 1 showed Lv2/2); it now reports the new entry's real level.
@@ -549,6 +565,7 @@ To update, just overwrite the DLL. All cfg files are backward compatible; migrat
 26. Auto dark-fog farm (Ctrl+Shift+Y opens the collection-mode picker: defense lure ring + distributor/small-tower collector ring; "Auto farm" tab in the toolbox window; default on)
 27. Dyson sphere settings calculator (swarm planning / sphere generation / ray receiver angles / orbit ejector angles; target-planet selection + galaxy ranking; UGUI)
 28. Oil well auto-placement (merged into the giant-miner filter window Ctrl+Shift+T: per-well pump-blueprint stamping + skip underwater wells + companion power grid)
+29. Auto route (toolbox tab 5, merged from the standalone DSPAutoRoute: auto add/remove interstellar logistics routes from current supply and demand, dispatch multiplier 1~10, ignore-orbital-collector toggle, one-click restore to vanilla; only its own [auto] routes are touched, manual routes are never removed; the route list shows everything; toggles take effect immediately; default off)
 
 All of the above hotkeys can be freely changed.
 
@@ -815,6 +832,21 @@ Oil wells share the same **Ctrl+Shift+T** filter window as the giant miners: the
 - **Vanilla-authoritative validation + ghosts when out of materials**: every spot runs the game's native build check — legal spots are built, out-of-material spots become ghosts (blueprint mode) for logistics to finish; extractors auto-bind to their well. Frame-sliced solving (~6 ms per frame) never stutters; a popup reports "stamped N wells / N substations / N relays / N skipped underwater" when done.
 - **Dedup skip**: wells with nearby existing buildings (including already-placed extractors) are skipped, so re-running only fills the gaps.
 - The checkbox state is written to `DSPBlueprintOffset.cfg`; the hotkey follows the giant-miner filter window (Ctrl+Shift+T, editable on the "Hotkeys & Toggles" tab).
+
+---
+
+### 29. Auto route (toolbox tab 5, merged from the standalone DSPAutoRoute)
+
+The fifth tab of the toolbox window is **Auto route**. No hotkey, no separate floating panel — the only entries are the two buttons and two toggles on that tab.
+
+- **What it does**: it scans every interstellar logistics station in the galaxy for supply/demand pairs (one planet produces an item, another planet wants it) and adds or removes **interstellar routes** in `GalacticTransport.astro2astroRoutes` (interstellar stations dispatch ships straight to each other, no relay). It **only adds and removes the `[auto]` routes it created itself** — routes you wired by hand are never touched.
+- **Assign now (left button)**: one pass against current supply and demand — missing ones added, surplus ones removed; the status line reports "added N / removed M".
+- **Restore vanilla (right button)**: clears every `[auto]` route, resets the dispatch multiplier to 1 and turns auto off — one click back to the vanilla state, your manual routes untouched.
+- **Auto assign (toggle, default off)**: once on, it runs one pass every 30 seconds (1800 ticks), touching only its own routes. **Switching it on runs a pass immediately** instead of waiting for the cycle.
+- **Ignore orbital collectors (toggle, default on)**: while on, collectors are **not** treated as a supply source (they just gather gas/orbital resources into a batch and send it home); switch it off and they join interstellar pairing directly. Note this is only about being a *supply source* — it does not mean "never fetch from gas giants", the demand side still gets routes. **Flipping this toggle recomputes immediately**, so route changes show up on the spot.
+- **Dispatch multiplier 1~10**: it only slows the stations' **ship-dispatch polling interval** (vanilla `FramingDispatchTime` modulo period × N) — it does not change the routes themselves or the haul volume; higher saves CPU at the cost of slower departures. 1 = vanilla.
+- **Route list**: 36 rows visible at once, 848 px tall page (auto-narrowed on short screens or with UI scaling, at least 6 rows); row widgets are **built on demand for the actual count** (hard cap 400) and the caption reads "own routes (N total)" or "(shown / total, scrollable)". Each row is "supply planet → demand planet · item" — every own route is reachable by scrolling.
+- **Config and yielding**: the three settings live in `DSPBlueprintOffset.cfg` under "自动航路/AutoRoute"; if the standalone DSPAutoRoute is also installed, this tab degrades to read-only display (so two copies never fight over the same routes).
 
 ---
 
