@@ -30,7 +30,8 @@ namespace DSPBlueprintOffset
         internal static bool Running;
 
         // 自有航路展示快照（最多 50 行）：由逻辑线程重建，界面读这个不可变数组。
-        internal const int MaxRouteLines = 50;
+        internal const int MaxRouteLines = 70;        // 界面一次可见的航路行数（4.3.8 起 +20 行）
+        internal const int MaxRouteLinesHard = 400;  // 文本缓存上限：常规存档（百来条）全部列出，只防极端爆量
         internal static string[] RouteLines = new string[0];
         internal static int RouteLineTotal;
         internal static int RouteListVersion;
@@ -237,13 +238,13 @@ namespace DSPBlueprintOffset
                 }
             }
 
-            List<string> lines = new List<string>(MaxRouteLines);
+            List<string> lines = new List<string>(128);
             int total = 0;
             foreach (KeyValuePair<long, LogisticShipRoute> kv in gt.astro2astroRoutes)
             {
                 if (kv.Value == null || kv.Value.comment != AutoTag) continue;
                 total++;
-                if (lines.Count >= MaxRouteLines) continue;
+                if (lines.Count >= MaxRouteLinesHard) continue;   // 只防极端爆量；常规存档全部列入
                 long key = kv.Key;
                 int a = (int)(key & 0x3FFFFF);
                 int b = (int)((key >> 22) & 0x3FFFFF);

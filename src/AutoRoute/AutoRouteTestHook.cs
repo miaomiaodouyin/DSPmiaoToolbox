@@ -247,7 +247,12 @@ namespace DSPBlueprintOffset
                  + ",\"toggles\":" + AutoRouteUi.ToggleCount
                  + ",\"captions\":" + AutoRouteUi.CaptionCount
                  + ",\"routeList\":" + B(AutoRouteUi.RouteListBuilt)
-                 + ",\"routeRows\":" + AutoRouteUi.RouteRowCount + "}";
+                 + ",\"routeRows\":" + AutoRouteUi.RouteRowCount
+                 + ",\"routeShown\":" + (AutoRouteLogic.RouteLines != null ? AutoRouteLogic.RouteLines.Length : 0)
+                 + ",\"routeTotal\":" + AutoRouteLogic.RouteLineTotal
+                 + ",\"scale\":" + BlueprintOffsetPlugin.UgScaleNow.ToString("0.###")
+                 + ",\"windowPx\":" + ((112f + AutoRouteUi.PageHeight + 8f) * BlueprintOffsetPlugin.UgScaleNow).ToString("0.#")
+                 + ",\"screenH\":" + Screen.height + "}";
         }
 
         /// <summary>打开主窗口并切到自动航路页（等价于点页签胶囊），下一帧 UGUI 主窗口会构建本页。</summary>

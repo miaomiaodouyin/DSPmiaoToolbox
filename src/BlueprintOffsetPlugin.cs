@@ -2458,7 +2458,14 @@ namespace DSPBlueprintOffset
             }
             else
             {
-                for (int i = 0; i < arShown; i++) GUILayout.Label(arLines[i], GUI.skin.label, Array.Empty<GUILayoutOption>());
+                int arCap = arShown > 40 ? 40 : arShown;
+                for (int i = 0; i < arCap; i++) GUILayout.Label(arLines[i], GUI.skin.label, Array.Empty<GUILayoutOption>());
+                if (arShown > arCap)
+                {
+                    GUILayout.Label(L10n.T("… 其余 " + (arShown - arCap) + " 条见 UGUI 窗口的滚动列表（本页为兜底界面）",
+                        "… remaining " + (arShown - arCap) + " in the UGUI scroll list (this is the fallback view)"),
+                        GUI.skin.label, Array.Empty<GUILayoutOption>());
+                }
             }
             }
             else
@@ -3241,6 +3248,12 @@ namespace DSPBlueprintOffset
         }
 
         /// <summary>分区标题（对应 IMGUI 的 GUI.skin.box Label 行）：浅灰底条 + 深色文字（3.6.18 同款配色）。</summary>
+        /// <summary>当前生效的界面缩放（内容 × 自适应）。页签内容需要按屏幕高度收窄时用它换算像素。</summary>
+        internal static float UgScaleNow
+        {
+            get { BlueprintOffsetPlugin i = Instance; return i != null ? i.EffScale : 1f; }
+        }
+
         internal static float UgHeader(Transform parent, float y, string zh, string en, Font font)
         {
             // 底条：sprite=null 的 Image 即实心方块；颜色与 IMGUI 标题条一致 #8A8A92，铺满窗口内容宽

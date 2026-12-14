@@ -16,7 +16,7 @@ namespace DSPBlueprintOffset
         private const float X = 8f;          // 与工具箱 UgX 一致
         private const float W = 464f;        // 与工具箱 UgW 一致（480 - 8×2）
         private const float RowH = 16f;      // 航路列表行高
-        private const float ListH = 260f;    // 航路列表可视高
+        private const float ListH = 580f;    // 航路列表可见高：36 行（4.3.8 比原来 +20 行 = +320px）
 
         private static RectTransform _page;
         private static Font _font;
@@ -113,7 +113,14 @@ namespace DSPBlueprintOffset
                 TextAnchor.MiddleLeft, false, f);
             y += 22f;
 
-            RectTransform viewport = UguiKit.NewRect(c, "arListView", X, y, W, ListH);
+            // 4.3.8：列表加长 20 行后整体更高，矮屏（<1080p 或放大缩放）时按可用高度收窄，保证窗口不出屏
+            float listH = ListH;
+            float scale = BlueprintOffsetPlugin.UgScaleNow;
+            if (scale < 0.4f) scale = 0.4f;
+            float upperPx = (Screen.height - 16f) / scale - 112f - y - 8f - 18f;
+            if (upperPx < listH) listH = Mathf.Max(RowH * 6f, upperPx);
+
+            RectTransform viewport = UguiKit.NewRect(c, "arListView", X, y, W, listH);
             viewport.gameObject.AddComponent<RectMask2D>();
             Image vpBg = viewport.gameObject.AddComponent<Image>();
             vpBg.sprite = null;
@@ -127,12 +134,7 @@ namespace DSPBlueprintOffset
             _content.anchoredPosition = Vector2.zero;
 
             _rows = new Text[AutoRouteLogic.MaxRouteLines];
-            for (int i = 0; i < _rows.Length; i++)
-            {
-                _rows[i] = UguiKit.NewText(_content, "arRow" + i, 4f, i * RowH, W - 8f, RowH, 12,
-                    new Color(0.82f, 0.88f, 0.95f), TextAnchor.MiddleLeft, false, f);
-                _rows[i].text = "";
-            }
+            for (int i = 0; i < _rows.Length; i++) AddRow(_content, f, i);
 
             _scroll = viewport.gameObject.AddComponent<ScrollRect>();
             _scroll.content = _content;
@@ -142,7 +144,7 @@ namespace DSPBlueprintOffset
             _scroll.movementType = ScrollRect.MovementType.Clamped;
             _scroll.scrollSensitivity = 26f;
 
-            y += ListH;
+            y += listH;
             _pageH = y + 6f;
             Sync();
             return _pageH;
@@ -186,11 +188,35 @@ namespace DSPBlueprintOffset
             _lastVersion = ver;
             string[] lines = AutoRouteLogic.RouteLines;
             int shown = lines != null ? lines.Length : 0;
+            EnsureRows(shown, _font);   // 4.3.8：行数不够就按需补行 → 全部航路都能滚动看到，不再截图 70 条
             for (int i = 0; i < _rows.Length; i++)
                 UguiKit.SetText(_rows[i], i < shown ? lines[i] : "");
             _content.sizeDelta = new Vector2(0f, Mathf.Max(1, shown) * RowH);
             if (_listHeader != null)
-                UguiKit.SetText(_listHeader, L10n.T("自有航路（", "Own routes (") + shown + " / " + AutoRouteLogic.RouteLineTotal + "）");
+            {
+                int total = AutoRouteLogic.RouteLineTotal;
+                UguiKit.SetText(_listHeader, shown >= total
+                    ? L10n.T("自有航路（共 " + total + " 条）", "Own routes (" + total + " total)")
+                    : L10n.T("自有航路（" + shown + " / " + total + "，可滚动）", "Own routes (" + shown + " / " + total + ", scrollable)"));
+            }
+        }
+
+        /// <summary>按需补建行：默认 70 行，航路更多时动态加到 shown（硬上限 MaxRouteLinesHard）。</summary>
+        private static void EnsureRows(int need, Font f)
+        {
+            if (_content == null || f == null) return;
+            if (need > AutoRouteLogic.MaxRouteLinesHard) need = AutoRouteLogic.MaxRouteLinesHard;
+            if (need <= _rows.Length) return;
+            System.Array.Resize(ref _rows, need);
+            for (int i = 0; i < need; i++)
+                if (_rows[i] == null) AddRow(_content, f, i);
+        }
+
+        private static void AddRow(RectTransform content, Font f, int index)
+        {
+            _rows[index] = UguiKit.NewText(content, "arRow" + index, 4f, index * RowH, W - 8f, RowH, 12,
+                new Color(0.82f, 0.88f, 0.95f), TextAnchor.MiddleLeft, false, f);
+            _rows[index].text = "";
         }
 
         private static void OnAssign() { AutoRouteLogic.RequestManual(); }
