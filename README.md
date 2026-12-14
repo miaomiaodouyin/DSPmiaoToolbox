@@ -381,7 +381,7 @@
 
 ---
 
-### 29. 自动航路（工具箱第 5 页签，原独立版 DSPAutoRoute 合并版）
+### 29. 自动航路
 
 ![自动航路页签：立即配发 / 恢复官方默认 / 自动配发 / 忽略气态采集站 / 轮询倍率 / 自有航路列表](https://raw.githubusercontent.com/miaomiaodouyin/DSPMiaoToolbox/main/images/feature-29-auto-route.png)
 
@@ -394,7 +394,7 @@
 - **忽略气态采集站（开关，默认开）**：开着时采集站**不当供应源**（它们只负责把气态/轨道资源凑成一队发回来），关掉就让它们也直接参与星际配对。注意「忽略」只是不当供应源，≠ 不去气态拿货——需求侧点满照样有航路。**这个开关一动会立刻重算一轮**，当场就能看到航路增减。
 - **轮询倍率 1~10**：只放慢物流塔的**派船轮询间隔**（原生 `FramingDispatchTime` 的取模周期 ×N），不改航线本身、不改运输量；越大越省 CPU，代价是船出发得慢。1 = 原生。
 - **航路列表**：一次可见 36 行、整页 848px（屏矮/界面放大时自动收窄，最少 6 行）；**按实际条数动态补行（硬上限 400）**，标题显示「自有航路（共 N 条）」或「（N / M，可滚动）」，每行是「供应星球 → 需求星球 · 物品名」——全部自有航路都能翻到。
-- **配置与让位**：三项设置存在 `DSPBlueprintOffset.cfg` 的「自动航路/AutoRoute」下；若你还装着独立版 DSPAutoRoute，本页签自动退化为只读展示（避免两份逻辑各自增删航路）。
+- **配置与让位**：三项设置存在 `DSPBlueprintOffset.cfg` 的「自动航路/AutoRoute」下；
 
 ---
 
@@ -839,7 +839,7 @@ Oil wells share the same **Ctrl+Shift+T** filter window as the giant miners: the
 
 ---
 
-### 29. Auto route (toolbox tab 5, merged from the standalone DSPAutoRoute)
+### 29. Auto route
 
 ![Auto route tab: assign now / restore vanilla / auto assign / ignore orbital collectors / dispatch multiplier / own-route list](https://raw.githubusercontent.com/miaomiaodouyin/DSPMiaoToolbox/main/images/feature-29-auto-route.png)
 
@@ -852,7 +852,7 @@ The fifth tab of the toolbox window is **Auto route**. No hotkey, no separate fl
 - **Ignore orbital collectors (toggle, default on)**: while on, collectors are **not** treated as a supply source (they just gather gas/orbital resources into a batch and send it home); switch it off and they join interstellar pairing directly. Note this is only about being a *supply source* — it does not mean "never fetch from gas giants", the demand side still gets routes. **Flipping this toggle recomputes immediately**, so route changes show up on the spot.
 - **Dispatch multiplier 1~10**: it only slows the stations' **ship-dispatch polling interval** (vanilla `FramingDispatchTime` modulo period × N) — it does not change the routes themselves or the haul volume; higher saves CPU at the cost of slower departures. 1 = vanilla.
 - **Route list**: 36 rows visible at once, 848 px tall page (auto-narrowed on short screens or with UI scaling, at least 6 rows); row widgets are **built on demand for the actual count** (hard cap 400) and the caption reads "own routes (N total)" or "(shown / total, scrollable)". Each row is "supply planet → demand planet · item" — every own route is reachable by scrolling.
-- **Config and yielding**: the three settings live in `DSPBlueprintOffset.cfg` under "自动航路/AutoRoute"; if the standalone DSPAutoRoute is also installed, this tab degrades to read-only display (so two copies never fight over the same routes).
+- **Config and yielding**: the three settings live in `DSPBlueprintOffset.cfg` under "自动航路/AutoRoute";
 
 ---
 
