@@ -266,6 +266,25 @@ namespace DSPBlueprintOffset
             return "{\"status\":\"ok\",\"gridsCleared\":" + cleared + "}";
         }
 
+        /// <summary>拆除本星球所有印章类建筑（实体+虚影），还原干净油井星球用于正向摆放测试。
+        /// 测试专用：考试脚本会备份/恢复存档，拆除不永久影响用户存档。</summary>
+        public static string OilReset()
+        {
+            PlanetFactory f = F();
+            if (f == null) return NoSave();
+            var set = new HashSet<int>(StampItems);
+            var preIds = new List<int>();
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            { var pd = f.prebuildPool[i]; if (pd.id == i && !pd.isDestroyed && set.Contains(pd.protoId)) preIds.Add(i); }
+            for (int k = preIds.Count - 1; k >= 0; k--) { try { f.RemovePrebuildWithComponents(preIds[k]); } catch { } }
+            var entIds = new List<int>();
+            for (int i = 1; i < f.entityCursor && i < f.entityPool.Length; i++)
+            { var e = f.entityPool[i]; if (e.id == i && set.Contains(e.protoId)) entIds.Add(i); }
+            int removed = 0;
+            for (int k = entIds.Count - 1; k >= 0; k--) { try { f.RemoveEntityWithComponents(entIds[k], false); removed++; } catch { } }
+            return "{\"status\":\"ok\",\"preRemoved\":" + preIds.Count + ",\"entRemoved\":" + removed + "}";
+        }
+
         /// <summary>列出本恒星系所有行星（找有油井的星球用）。</summary>
         public static string OilPlanets()
         {

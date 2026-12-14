@@ -359,6 +359,7 @@ namespace DSPBlueprintOffset
                     CosmicMsgGuideFeature.Init(_pluginConfig); // 宇宙讯息功能（冷却立即完成/星图常亮/全部标记已找到）
                     AutoFogPenFeature.Init(_pluginConfig);    // 自动圈养黑雾（原独立模组 AutoFogPen 1.1.6 合并，Ctrl+Shift+Y 一键圈养阵）
                     InvincibleFeature.Init(_pluginConfig);    // 无敌开关（机甲无敌 + 玩家建筑无敌，仅 UI 开关）
+            AutoRouteFeature.Init(_pluginConfig);     // 自动航路（原独立模组 DSPAutoRoute 合并，第 5 页签；无快捷键，见下方补丁挂载）
                     if (_harmony != null)
                     {
                         try
@@ -483,6 +484,16 @@ namespace DSPBlueprintOffset
                         catch (Exception exVein)
                         {
                             Logger.LogWarning("BuildFeatures：一键填埋矿脉挂载失败（不影响其它功能）：" + exVein);
+                        }
+                        try
+                        {
+                            // 自动航路：两条补丁（GameTick 后缀驱动配发 + DetermineFramingDispatchTime 前缀控轮询倍率）。
+                            // 同时装了独立版 DSPAutoRoute 就让位（AutoRouteFeature.StandalonePresent），避免两份逻辑各自增删航路。
+                            if (!AutoRouteFeature.StandalonePresent) AutoRoutePatches.Attach(_harmony);
+                        }
+                        catch (Exception exAR)
+                        {
+                            Logger.LogWarning("自动航路：补丁挂载失败（不影响其它功能）：" + exAR);
                         }
                         try
                         {
@@ -1854,6 +1865,7 @@ namespace DSPBlueprintOffset
             GUILayout.Label(AuthorLineText, GUI.skin.label, Array.Empty<GUILayoutOption>());
 
             // 页签：蓝图工具 / 自动农场(第4页) / 戴森球设置 / 快捷键修改（4.2.53：自动农场升级为真页签 _uiTab==3）
+            //       4.3.9：新增第 5 页「自动航路」（_uiTab==4，合并自 DSPAutoRoute），胶囊排成两行
             GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
             int tabSel = GUILayout.SelectionGrid(_uiTab >= 0 && _uiTab < 3 ? _uiTab : -1, TabNames, 3, Array.Empty<GUILayoutOption>());
             GUI.backgroundColor = _uiTab == 3 ? new Color(0.41f, 0.75f, 0.47f) : new Color(0.75f, 0.55f, 0.75f);   // 选中绿 / 未选中紫
@@ -1861,6 +1873,14 @@ namespace DSPBlueprintOffset
             {
                 _uiTab = _uiTab == 3 ? 0 : 3;   // 再点一次切回偏移工具页
             }
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            GUI.backgroundColor = _uiTab == 4 ? new Color(0.41f, 0.75f, 0.47f) : new Color(0.75f, 0.55f, 0.75f);
+            if (GUILayout.Button(L10n.T("自动航路", "Auto Route"), new GUILayoutOption[] { _optH26[0], GUILayout.Width(88f) }))
+            {
+                _uiTab = _uiTab == 4 ? 0 : 4;   // 再点一次切回偏移工具页
+            }
+            GUI.backgroundColor = Color.white;
             GUILayout.EndHorizontal();
             if (tabSel >= 0 && tabSel != _uiTab)
             {
@@ -2358,6 +2378,88 @@ namespace DSPBlueprintOffset
             }
             GUI.backgroundColor = rkBg;
             GUILayout.EndHorizontal();
+            }
+            else if (_uiTab == 4)
+            {
+            // ---------- 自动航路页（4.3.9 合并自 DSPAutoRoute：只保留页签，无快捷键、无独立面板） ----------
+            GUI.backgroundColor = Color.white;
+            GUILayout.Label(L10n.T("── 自动航路（就近配发 · 只动自有航路）──",
+                "── Auto route (nearest-first · own routes only) ──"), HeaderBoxStyle(), Array.Empty<GUILayoutOption>());
+            if (AutoRouteFeature.StandalonePresent)
+            {
+                GUILayout.Label(L10n.T("检测到独立版 DSPAutoRoute：本页只做只读展示（不再挂补丁，避免两份逻辑各自增删航路）",
+                    "Standalone DSPAutoRoute detected — this page is read-only (no patches)."),
+                    GUI.skin.label, Array.Empty<GUILayoutOption>());
+            }
+
+            // 两个动作按钮
+            GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            GUI.backgroundColor = AutoRouteLogic.Running ? new Color(0.55f, 0.45f, 0.20f) : new Color(0.41f, 0.75f, 0.47f);
+            if (GUILayout.Button(AutoRouteLogic.Running ? L10n.T("配发中…", "Assigning…") : L10n.T("立即配发", "Assign now"), _optH26))
+            {
+                AutoRouteLogic.RequestManual();
+            }
+            GUI.backgroundColor = new Color(0.75f, 0.55f, 0.25f);
+            if (GUILayout.Button(L10n.T("恢复官方默认", "Restore vanilla"), _optH26))
+            {
+                AutoRouteFeature.RestoreDefaults();
+            }
+            GUI.backgroundColor = Color.white;
+            GUILayout.EndHorizontal();
+            GUILayout.Label(L10n.T("左：按当前供需增删自有 [auto] 航路（玩家手动航路永不删）   右：清除全部自有航路并把倍率复位为 1",
+                "Left: add/remove own [auto] routes only.  Right: remove all own routes and reset multiplier to 1."),
+                GUI.skin.label, Array.Empty<GUILayoutOption>());
+
+            // 自动配发开关
+            GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            bool arAuto = AutoRouteFeature.AutoEnabled;
+            bool arAutoNext = GUILayout.Toggle(arAuto, L10n.T("自动配发（每 30 秒自动增删一次，只动自有航路）",
+                "Auto-assign (every 30 s, own routes only)"), ToggleWrapStyle(), Array.Empty<GUILayoutOption>());
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            if (arAutoNext != arAuto) AutoRouteFeature.SetAuto(arAutoNext);
+
+            // 忽略气态采集站
+            GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            bool arIgn = AutoRouteFeature.IgnoreCollectors;
+            bool arIgnNext = GUILayout.Toggle(arIgn, L10n.T("忽略气态采集站（只是不当供应源，≠ 不去气态拿货）",
+                "Ignore gas collectors (not a supply source; demand still gets routes)"), ToggleWrapStyle(), Array.Empty<GUILayoutOption>());
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            if (arIgnNext != arIgn) AutoRouteFeature.SetIgnoreCollectors(arIgnNext);
+
+            // 轮询倍率
+            GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            GUILayout.Label(L10n.T("轮询倍率", "Dispatch mult"), new GUILayoutOption[] { GUILayout.Width(72f) });
+            int arMult = Mathf.RoundToInt(GUILayout.HorizontalSlider(AutoRouteFeature.Mult,
+                AutoRouteFeature.MinMult, AutoRouteFeature.MaxMult, new GUILayoutOption[] { GUILayout.Width(240f) }));
+            GUILayout.Label("x" + AutoRouteFeature.Mult, new GUILayoutOption[] { GUILayout.Width(44f) });
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            if (arMult != AutoRouteFeature.Mult) AutoRouteFeature.SetMult(arMult);
+            GUILayout.Label(L10n.T("1 = 原生；越大派船轮询越慢、越省 CPU；只慢派船，不改航线本身",
+                "1 = vanilla; higher = slower dispatch polling and less CPU; routes themselves unchanged."),
+                GUI.skin.label, Array.Empty<GUILayoutOption>());
+
+            // 状态 + 自有航路列表
+            GUILayout.Label(L10n.T("自动:", "Auto:") + (AutoRouteFeature.AutoEnabled ? L10n.T("开", "ON") : L10n.T("关", "OFF"))
+                + " · " + L10n.T("忽略采集站:", "Ignore collectors:")
+                + (AutoRouteFeature.IgnoreCollectors ? L10n.T("开", "ON") : L10n.T("关", "OFF"))
+                + " · " + L10n.T("自有航路 ", "Own routes ") + AutoRouteLogic.OwnRouteCount
+                + "\n" + (AutoRouteLogic.LastResult ?? ""), GUI.skin.label, Array.Empty<GUILayoutOption>());
+            GUILayout.Label(L10n.T("自有航路（", "Own routes (") + AutoRouteLogic.RouteLineTotal + L10n.T(" 条，滚动列表请用 UGUI 界面）",
+                " total — see the UGUI window for the scrollable list)"), GUI.skin.label, Array.Empty<GUILayoutOption>());
+            string[] arLines = AutoRouteLogic.RouteLines;
+            int arShown = arLines != null ? arLines.Length : 0;
+            if (arShown == 0)
+            {
+                GUILayout.Label(L10n.T("（没有本功能创建的航路）", "(no routes created by this feature)"),
+                    GUI.skin.label, Array.Empty<GUILayoutOption>());
+            }
+            else
+            {
+                for (int i = 0; i < arShown; i++) GUILayout.Label(arLines[i], GUI.skin.label, Array.Empty<GUILayoutOption>());
+            }
             }
             else
             {
@@ -2930,8 +3032,10 @@ namespace DSPBlueprintOffset
         private static float _ugTab1H;                   // 页签 2 内容高度
         private static RectTransform _ugTabFarm;         // 4.2.53 页签 3「自动农场」容器（tabFarmc）
         private static float _ugTabFarmH;                // 页签 3 内容高度
-        private static UnityEngine.UI.Image _ugTab1Bg;
         private static UnityEngine.UI.Image _ugTabFarmBg;   // 4.2.52「自动农场」按钮底（收集窗口打开时染绿）
+        private static RectTransform _ugTabRoute;        // 4.3.9 页签 4「自动航路」容器（tabRoutec）
+        private static float _ugTabRouteH;               // 页签 4 内容高度
+        private static UnityEngine.UI.Image _ugTabRouteBg;  // 页签 4 胶囊底（选中染绿）
         private static Text _ugBpDesc;                 // 蓝图描述行（镜像 _bpDesc）
         private static Text _ugOffsetSummary;          // 已偏移 N 次（镜像 _offsetSummary）
         private static Text _ugLastBounds;             // 包围盒提示（镜像 _lastBoundsText）
@@ -3014,8 +3118,9 @@ namespace DSPBlueprintOffset
                 UguiKit.NewText(_ugRoot, "author", UgX, 30f, UgW, 18f, 12, new Color(0.75f, 0.75f, 0.75f),
                     TextAnchor.MiddleLeft, false, f).text = AuthorLineText;
 
-                // 页签胶囊 ×4（4.2.53：自动农场升级为第 4 真页签 _uiTab==3，独立小窗废弃；
-                //   点击切换页签；选中染绿；快捷键 Shift+Ctrl+Y 亦切到本页）
+                // 页签胶囊（4.3.9：五个页签排成两行——上行 4 个（偏移工具 / 自动农场 / 戴森球设置 / 自动航路），
+                //   第二行单独放「快捷键和功能开关」，避免胶囊被挤到 8 个字挤不下；
+                //   点击切换页签；选中染绿；快捷键 Shift+Ctrl+Y 亦切到自动农场页）
                 string[] tabs = TabNames;
                 UguiKit.NewPill(_ugRoot, "tab0", UgX, 52f, 110f, 26f, tabs[0], 12, pill,
                     BlueprintOffsetPlugin.ApplyGreen, f, () => { if (Instance != null) Instance._uiTab = 0; });
@@ -3023,15 +3128,20 @@ namespace DSPBlueprintOffset
                     new Color(0.4f, 0.4f, 0.45f, 1f), f, () => { if (Instance != null) Instance._uiTab = 3; });
                 UguiKit.NewPill(_ugRoot, "tabOrbit", 244f, 52f, 110f, 26f, tabs[1], 12, pill,
                     new Color(0.4f, 0.4f, 0.45f, 1f), f, () => { if (Instance != null) Instance._uiTab = 1; });
-                UguiKit.NewPill(_ugRoot, "tab2", 362f, 52f, 110f, 26f, tabs[2], 12, pill,
+                UguiKit.NewPill(_ugRoot, "tabRoute", 362f, 52f, 110f, 26f, L10n.T("自动航路", "Auto Route"), 12, pill,
+                    new Color(0.4f, 0.4f, 0.45f, 1f), f, () => { if (Instance != null) Instance._uiTab = 4; });
+                // 第二行：快捷键和功能开关（8 个字，独占一行给足宽度）
+                UguiKit.NewPill(_ugRoot, "tab2", UgX, 82f, 110f, 26f, tabs[2], 12, pill,
                     new Color(0.4f, 0.4f, 0.45f, 1f), f, () => { if (Instance != null) Instance._uiTab = 2; });
                 Transform tg0 = _ugRoot.Find("tab0");
                 Transform tgF = _ugRoot.Find("tabFarm");
                 Transform tgO = _ugRoot.Find("tabOrbit");
+                Transform tgR = _ugRoot.Find("tabRoute");
                 Transform tg2 = _ugRoot.Find("tab2");
                 _ugTab0Bg = tg0 != null ? tg0.GetComponent<UnityEngine.UI.Image>() : null;
                 _ugTabFarmBg = tgF != null ? tgF.GetComponent<UnityEngine.UI.Image>() : null;
                 _ugTabOrbitBg = tgO != null ? tgO.GetComponent<UnityEngine.UI.Image>() : null;
+                _ugTabRouteBg = tgR != null ? tgR.GetComponent<UnityEngine.UI.Image>() : null;
                 _ugTab2Bg = tg2 != null ? tg2.GetComponent<UnityEngine.UI.Image>() : null;
                 }
                 catch (Exception ex)
@@ -3046,6 +3156,7 @@ namespace DSPBlueprintOffset
             if (_ugTabOrbit != null) UnityEngine.Object.Destroy(_ugTabOrbit.gameObject);
             if (_ugTab1 != null) UnityEngine.Object.Destroy(_ugTab1.gameObject);
             if (_ugTabFarm != null) UnityEngine.Object.Destroy(_ugTabFarm.gameObject);   // 4.2.53 页签 3
+            if (_ugTabRoute != null) UnityEngine.Object.Destroy(_ugTabRoute.gameObject);  // 4.3.9 页签 4
             // UI 同步集合必须在两页构建之前清空重建：页签0 的 UgSegRow 先于页签1 执行，
             // 旧版只在 BuildUgTab1 里 new 这些集合 → 首次打开时 _ugSegs 还是 null，
             // UgSegRow::_ugSegs.Add 抛 NRE，整个 UGUI 窗口回退 IMGUI（3.2.5 修复）。
@@ -3080,13 +3191,21 @@ namespace DSPBlueprintOffset
                 LogToolbox("[UI诊断] 阶段C2（页签3自动农场内容）异常: " + ex.Message + "\n" + ex.StackTrace);
                 throw;
             }
+            float hRoute;
+            try { hRoute = BuildUgTabRoute(f, pill); }
+            catch (Exception ex)
+            {
+                LogToolbox("[UI诊断] 阶段C3（页签4自动航路内容）异常: " + ex.Message + "\n" + ex.StackTrace);
+                throw;
+            }
             _ugTab0H = h0;
             _ugTabOrbitH = hOrb;
             _ugTab1H = h1;
             _ugTabFarmH = hFarm;
-            float top = 82f;
+            _ugTabRouteH = hRoute;
+            float top = 112f;   // 4.3.9：页签胶囊改成两行，内容整体下移到第二行胶囊下方
             // 窗口高度跟当前页签内容走：另一页更高时不再在底部留空白
-            _ugRoot.sizeDelta = new Vector2(480f, top + (self._uiTab == 0 ? h0 : (self._uiTab == 1 ? hOrb : (self._uiTab == 3 ? hFarm : h1))) + 8f);
+            _ugRoot.sizeDelta = new Vector2(480f, top + UgTabContentHeight(self._uiTab) + 8f);
             RectTransform bgRt = _ugRoot.Find("bg") as RectTransform;
             if (bgRt != null)
             {
@@ -3122,7 +3241,7 @@ namespace DSPBlueprintOffset
         }
 
         /// <summary>分区标题（对应 IMGUI 的 GUI.skin.box Label 行）：浅灰底条 + 深色文字（3.6.18 同款配色）。</summary>
-        private static float UgHeader(Transform parent, float y, string zh, string en, Font font)
+        internal static float UgHeader(Transform parent, float y, string zh, string en, Font font)
         {
             // 底条：sprite=null 的 Image 即实心方块；颜色与 IMGUI 标题条一致 #8A8A92，铺满窗口内容宽
             UguiKit.NewImage(parent, "hdb" + y, 0f, y, 480f, 20f, null,
@@ -3186,7 +3305,7 @@ namespace DSPBlueprintOffset
         private static float BuildUgTab0(Font f, UnityEngine.Sprite pill)
         {
             BlueprintOffsetPlugin self = Instance;
-            _ugTab0 = UguiKit.NewRect(_ugRoot, "tab0c", 0f, 82f, 480f, 100f);
+            _ugTab0 = UguiKit.NewRect(_ugRoot, "tab0c", 0f, 112f, 480f, 100f);
             RectTransform c = _ugTab0;
             float y = 0f;
             _ugFields0 = new UnityEngine.UI.InputField[11];
@@ -3330,7 +3449,7 @@ namespace DSPBlueprintOffset
         /// <summary>页签 1：戴森球设置（3.6.23：轨道计算器内嵌——取消独立小窗，四个子页签直接构建进本容器）。返回容器高度。</summary>
         private static float BuildUgTabOrbit(Font f, UnityEngine.Sprite pill)
         {
-            _ugTabOrbit = UguiKit.NewRect(_ugRoot, "tabOrbitc", 0f, 82f, 480f, 100f);
+            _ugTabOrbit = UguiKit.NewRect(_ugRoot, "tabOrbitc", 0f, 112f, 480f, 100f);
             RectTransform c = _ugTabOrbit;
             OrbitCalcUI oc = OrbitCalcUI.Instance;
             float h = oc != null ? oc.EnsureEmbedded(c, f) : -1f;
@@ -3349,7 +3468,7 @@ namespace DSPBlueprintOffset
         /// <summary>页签 3「自动农场」（4.2.53）：顶部红色警示 + 2×2 模式卡片（按钮+缩略图），点击卡片按钮立即执行摆放。返回容器高度。</summary>
         private static float BuildUgTabFarm(Font f, UnityEngine.Sprite pill)
         {
-            _ugTabFarm = UguiKit.NewRect(_ugRoot, "tabFarmc", 0f, 82f, 480f, 100f);
+            _ugTabFarm = UguiKit.NewRect(_ugRoot, "tabFarmc", 0f, 112f, 480f, 100f);
             RectTransform c = _ugTabFarm;
 
             // 顶部红色警示（用户 m10614 原文）
@@ -3400,10 +3519,29 @@ namespace DSPBlueprintOffset
             return footY + 18f;
         }
 
+        /// <summary>页签 4「自动航路」（4.3.9 合并自 DSPAutoRoute）：内容由 AutoRouteUi 建；这里只负责容器。</summary>
+        private static float BuildUgTabRoute(Font f, UnityEngine.Sprite pill)
+        {
+            _ugTabRoute = UguiKit.NewRect(_ugRoot, "tabRoutec", 0f, 112f, 480f, 100f);
+            float h = AutoRouteUi.BuildPage(_ugTabRoute, f, pill);
+            _ugTabRoute.sizeDelta = new Vector2(480f, h);
+            return h;
+        }
+
+        /// <summary>当前页签的内容高度（窗口高度 = 112 + 内容高 + 8）。</summary>
+        private static float UgTabContentHeight(int tab)
+        {
+            if (tab == 0) return _ugTab0H;
+            if (tab == 1) return _ugTabOrbitH;
+            if (tab == 3) return _ugTabFarmH;
+            if (tab == 4) return _ugTabRouteH;
+            return _ugTab1H;
+        }
+
         private static float BuildUgTab1(Font f, UnityEngine.Sprite pill)
         {
             BlueprintOffsetPlugin self = Instance;
-            _ugTab1 = UguiKit.NewRect(_ugRoot, "tab1c", 0f, 82f, 480f, 100f);
+            _ugTab1 = UguiKit.NewRect(_ugRoot, "tab1c", 0f, 112f, 480f, 100f);
             RectTransform c = _ugTab1;
             float y = 0f;
             // 集合初始化已上移到 EnsureUguiMain（页签0 先构建；此处若重复 new 会把页签0 已加进去的条目清掉）
@@ -3716,7 +3854,7 @@ namespace DSPBlueprintOffset
         }
 
         /// <summary>说明文字行（可指定行高，两行说明传 32）。返回新的 y。</summary>
-        private static float UgLabel(RectTransform parent, float y, string text, Font font, float h)
+        internal static float UgLabel(RectTransform parent, float y, string text, Font font, float h)
         {
             UguiKit.NewText(parent, "lb" + y, UgX, y, UgW, h, 13, new Color(0.8f, 0.8f, 0.8f),
                 TextAnchor.MiddleLeft, false, font, true).text = text;
@@ -3826,14 +3964,20 @@ namespace DSPBlueprintOffset
                 bool tabOrbit = self._uiTab == 1;                 // 页签 1：戴森球设置
                 UguiKit.SetOn(_ugTabOrbit, tabOrbit);
                 bool tabFarm = self._uiTab == 3;                  // 页签 3：自动农场（4.2.53）
+                bool tabRoute = self._uiTab == 4;                 // 页签 4：自动航路（4.3.9）
                 UguiKit.SetOn(_ugTabFarm, tabFarm);
-                UguiKit.SetOn(_ugTab1, !tab0 && !tabOrbit && !tabFarm);   // 页签 2：快捷键 + 功能开关
+                UguiKit.SetOn(_ugTabRoute, tabRoute);
+                bool tabHot = !tab0 && !tabOrbit && !tabFarm && !tabRoute;
+                UguiKit.SetOn(_ugTab1, tabHot);   // 页签 2：快捷键 + 功能开关
                 if (_ugTab0Bg != null && _ugTab0Bg.color != (tab0 ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
                     _ugTab0Bg.color = tab0 ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
                 if (_ugTabOrbitBg != null && _ugTabOrbitBg.color != (tabOrbit ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
                     _ugTabOrbitBg.color = tabOrbit ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
-                if (_ugTab1Bg != null && _ugTab1Bg.color != ((!tab0 && !tabOrbit && !tabFarm) ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
-                    _ugTab1Bg.color = (!tab0 && !tabOrbit && !tabFarm) ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
+                // 4.3.9：快捷键页胶囊是 "tab2"（第二行），旧代码错用了从未赋值的 _ugTab1Bg → 该页从不染绿，这里改正
+                if (_ugTab2Bg != null && _ugTab2Bg.color != (tabHot ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
+                    _ugTab2Bg.color = tabHot ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
+                if (_ugTabRouteBg != null && _ugTabRouteBg.color != (tabRoute ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
+                    _ugTabRouteBg.color = tabRoute ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
                 // 4.2.53：自动农场为第 4 真页签——选中染绿
                 if (_ugTabFarmBg != null && _ugTabFarmBg.color != (tabFarm ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
                     _ugTabFarmBg.color = tabFarm ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
@@ -3841,8 +3985,11 @@ namespace DSPBlueprintOffset
                 // 戴森球设置内嵌 UI 每帧驱动（10Hz 节流在 TickEmbedded 内部；非本页签时为不可见零开销）
                 if (OrbitCalcUI.Instance != null) OrbitCalcUI.Instance.TickEmbedded(tabOrbit);
 
+                // 自动航路页每帧同步（开关/倍率/状态行/航路列表；非本页签时不调用）
+                if (tabRoute) AutoRouteUi.Sync();
+
                 // 窗口高度跟当前页签内容走（切页签/重建页签后自动贴合，底部不留空白）
-                float wantH = 82f + (tab0 ? _ugTab0H : (tabOrbit ? _ugTabOrbitH : (tabFarm ? _ugTabFarmH : _ugTab1H))) + 8f;
+                float wantH = 112f + UgTabContentHeight(self._uiTab) + 8f;
                 if (_ugRoot.sizeDelta.y != wantH)
                 {
                     _ugRoot.sizeDelta = new Vector2(480f, wantH);
@@ -3947,11 +4094,13 @@ namespace DSPBlueprintOffset
                 _ugTabOrbit = null;
                 _ugTab1 = null;
                 _ugTabFarm = null;   // 4.2.53 页签 3
+                _ugTabRoute = null;  // 4.3.9 页签 4
+                AutoRouteUi.Forget();  // 页签已被销毁：丢掉指向旧控件的引用
                 _ugTab0Bg = null;
                 _ugTabOrbitBg = null;
                 _ugTab2Bg = null;
                 _ugTabFarmBg = null;
-                _ugTab1Bg = null;
+                _ugTabRouteBg = null;
                 _ugFields0 = null;
                 _ugToggles = null;
                 _ugToggleGets = null;
