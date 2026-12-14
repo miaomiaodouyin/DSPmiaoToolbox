@@ -1632,6 +1632,8 @@ internal sealed class GiantMinerPlacementJob
         {
             _minerCovered = new bool[_placedPos.Count];
             _stationCoverR = _stationDesc != null && _stationDesc.powerCoverRadius > 0f ? _stationDesc.powerCoverRadius : 26.5f;
+            // 4.4.2 跨功能共享：已被既有配电站（含油井功能摆下的）覆盖的矿机直接跳过，不再各摆一座。
+            PowerGridKit.InitCoveredByExisting(_placedPos, _minerCovered, PowerGridKit.CollectExistingStations(_factory), _stationCoverR);
         }
         // 探测距离：单环大环。尽量取远（覆盖半径-1.5，保证本矿机仍在覆盖内）以最大化罩到邻矿机；
         // 基准 21m 用于 clears 大矿机长条机身的 OBB。无覆盖数据时回退 21m。
@@ -1771,62 +1773,13 @@ internal sealed class GiantMinerPlacementJob
     // 连结距离×安全系数的树边按等弧长展开成中继航点 → 逐航点复用配电站探测/落地机械
     // （36 方位 × 0/1.5/3m 外推，原生 CheckBuildConditions 权威验证，缺料自动虚影）。
 
-    /// <summary>归一化球面上两点的弧长（米）。</summary>
-    private float ArcLen(Vector3 a, Vector3 b)
-    {
-        return Mathf.Acos(Mathf.Clamp(Vector3.Dot(a, b), -1f, 1f)) * _realRadius; // a/b 已归一
-    }
-
     /// <summary>MST 树边展开中继航点。电力连结距离取配电站 PrefabDesc.powerConnectDistance（异常回退 60m）。</summary>
     private void BuildGridWaypoints()
     {
-        _gridWalk = new List<Vector3>();
-        _gridWalkRef = new List<int>();
-        int n = _stationPosList.Count;
-        if (n < 2) return;
         float conn = _stationDesc != null && _stationDesc.powerConnectDistance > 0f ? _stationDesc.powerConnectDistance : 60f;
-        float reach = conn * GridMargin;
-        var pos = new Vector3[n];
-        for (int i = 0; i < n; i++) pos[i] = _stationPosList[i].normalized;
-        // Prim 最小生成树——权重 = 该边需要的中继数（而非弧长）。
-        // 4.4.0 优化：原按弧长建 MST 会选「略超步长」的边（如 46m，需 1 中继）而放弃「恰好≤步长」
-        // 的边（45m，0 中继），平白多摆中继。改以「中继数」为权重：优先把 ≤reach 的边（0 中继）
-        // 连进树，直接最小化中继配电站总数（用户反馈的「卫星配电浪费」主因）。同中继数时再比弧长取短。
-        var inTree = new bool[n];
-        var dist = new float[n];
-        var parent = new int[n];
-        for (int i = 0; i < n; i++) { dist[i] = float.MaxValue; parent[i] = -1; }
-        dist[0] = 0f;
-        for (int k = 0; k < n; k++)
-        {
-            int u = -1; float best = float.MaxValue;
-            for (int i = 0; i < n; i++) if (!inTree[i] && dist[i] < best) { best = dist[i]; u = i; }
-            if (u < 0) break;
-            inTree[u] = true;
-            for (int v = 0; v < n; v++)
-            {
-                if (inTree[v]) continue;
-                float arc = ArcLen(pos[u], pos[v]);
-                int relays = arc <= reach ? 0 : Mathf.CeilToInt(arc / reach) - 1;
-                float w = relays * 100000f + arc; // 中继数优先，弧长做同权 tie-break
-                if (w < dist[v]) { dist[v] = w; parent[v] = u; }
-            }
-        }
-        int edges = 0;
-        for (int v = 1; v < n; v++)
-        {
-            if (parent[v] < 0) continue;
-            float arc = ArcLen(pos[parent[v]], pos[v]);
-            if (arc <= reach) continue; // 建成即自动互联，无需中继
-            int seg = Mathf.CeilToInt(arc / reach);
-            for (int i = 1; i < seg; i++)
-            {
-                _gridWalk.Add(Vector3.Slerp(pos[parent[v]], pos[v], (float)i / seg) * _realRadius);
-                _gridWalkRef.Add(parent[v]); // 该航点的桥面高度基准 = 树边起点配电站半径（水上铺地基用）
-            }
-            edges++;
-        }
-        DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网中继] 配电站 {_stationPosList.Count} 座，连结距离 {conn:F0}m（步长 {reach:F0}m），超距树边 {edges} 条 → 中继航点 {_gridWalk.Count} 个");
+        // 4.4.2：与油井共用 PowerGridKit 的中继数加权 MST（原弧长 MST 会选「略超步长」的边平白多摆中继）。
+        PowerGridKit.BuildRelayWalk(_stationPosList, _realRadius, conn, GridMargin, out _gridWalk, out _gridWalkRef);
+        DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网中继] 配电站 {_stationPosList.Count} 座，连结距离 {conn:F0}m（步长 {conn * GridMargin:F0}m）→ 中继航点 {_gridWalk.Count} 个");
     }
 
     /// <summary>

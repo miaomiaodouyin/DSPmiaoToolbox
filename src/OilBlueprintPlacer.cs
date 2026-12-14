@@ -9,8 +9,9 @@ namespace DSPBlueprintOffset
     /// 油井自动摆放：把内嵌蓝图「14k双出口抽油 小塔」逐口油井盖章。
     /// 锚点=蓝图里的原油萃取器(2307)，把它对准每口油井，其余建筑（分拣器/双高速带/PLS/储液罐）
     /// 按蓝图局部偏移做球面经纬变换铺开。不旋转（保留蓝图 yaw）、无视回归线（不做纬度吸附）。
-    /// 只摆水面上的油井（水面下的忽略）。摆完后为每口井配套一座卫星配电站供电，并按最小生成树
-    /// 补中继配电站把全星球油井电网合成一张（复用大矿机「矿机间电网中继」同款原生自动连结机制）。
+    /// 只摆水面上的油井（水面下的忽略）。摆完后用覆盖共享配电（4.4.2 起与大矿机共用 PowerGridKit）：
+    /// 一座卫星配电站罩多口井、已被既有配电站（含大矿机摆下的）覆盖的井跳过，再按中继数加权最小生成树
+    /// 补中继配电站把全星球油井电网合成一张（原生自动连结机制，与矿机网就近自动合并）。
     /// 复用大矿机工程的扣料/整平/虚影范式；联机不同步问题按用户要求不处理。
     /// </summary>
     internal sealed class OilPlacementJob
@@ -22,7 +23,8 @@ namespace DSPBlueprintOffset
         private const int FlattenBrush = 5;          // 整平刷半径（reformSize 为 int）
         private const float FlattenRadiusFactor = 1.6f;
         private const float StationSpacing = 4f;     // 配电站之间最小间距（防互叠）
-        private const float GridMargin = 0.85f;      // 电网中继步长安全系数（同大矿机）
+        private const float StampClearance = 10f;    // 共享中点站须离印章中心 ≥10m（印章 8×10 格半对角≈8.5m，防压带/PLS/储液罐）
+        private const float GridMargin = 0.88f;      // 电网中继步长安全系数（4.4.2 与大矿机统一，原 0.85）
 
         private enum Phase { Stamps, Substations, Relay, Finished }
 
@@ -60,10 +62,15 @@ namespace DSPBlueprintOffset
         private List<int> _gridWalkRef;              // 航点所属树边起点配电站下标（桥面高度基准）
         private int _stationCursor, _gridCursor;
         private Phase _phase = Phase.Stamps;
+        // 4.4.2 覆盖共享（与大矿机共用 PowerGridKit）：一座配电站罩多口井，已被既有配电站覆盖的井跳过。
+        private bool[] _wellCovered;
+        private float _stationCoverR;
+        private bool _coverInit;
 
         public int Placed { get; private set; }
         public int SubstationsPlaced { get; private set; }
         public int RelayPlaced { get; private set; }
+        public int SkippedCovered { get; private set; }   // 4.4.2 已被既有配电站覆盖而省下的井数
         public int SkippedUnderwater { get; private set; }
         public int WellTotal => _wellIds.Count;
         public bool Done => _phase == Phase.Finished;
@@ -169,15 +176,35 @@ namespace DSPBlueprintOffset
 
             if (_phase == Phase.Substations)
             {
+                if (!_coverInit)
+                {
+                    _coverInit = true;
+                    _stationCoverR = _stationDesc != null && _stationDesc.powerCoverRadius > 0f ? _stationDesc.powerCoverRadius : 26.5f;
+                    _wellCovered = new bool[_placedPos.Count];
+                    // 跨功能共享：已被既有配电站（含大矿机摆下的）覆盖的井直接跳过，不再各摆一座。
+                    PowerGridKit.InitCoveredByExisting(_placedPos, _wellCovered, PowerGridKit.CollectExistingStations(_factory), _stationCoverR);
+                }
                 while (_stationCursor < _placedPos.Count && sw.Elapsed.TotalMilliseconds < budgetMs)
                 {
-                    Vector3 wpos = _placedPos[_stationCursor];
+                    int idx = _stationCursor;
+                    Vector3 wpos = _placedPos[idx];
                     _stationCursor++;
-                    try { if (PlaceSubstationNear(wpos)) SubstationsPlaced++; }
+                    if (_wellCovered[idx]) { SkippedCovered++; continue; }
+                    try
+                    {
+                        // 先试「两口井中点」共享站（一座罩多井，须避开印章），不成再退井后扇形探。
+                        if (PlaceSharedMidpoint(idx) || PlaceSubstationNear(wpos))
+                        {
+                            SubstationsPlaced++;
+                            // 落定一座后把覆盖半径内的井全部标记已覆盖（一座罩多口井）。
+                            PowerGridKit.MarkCovered(_placedPos, _wellCovered, _stationPos[_stationPos.Count - 1], _stationCoverR);
+                        }
+                    }
                     catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井配电] 异常: " + ex.Message); }
                 }
                 if (_stationCursor >= _placedPos.Count)
                 {
+                    DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[油井配电] 覆盖共享：井 {_placedPos.Count} 口 → 配电站 {SubstationsPlaced} 座（跳过已覆盖 {SkippedCovered} 口），覆盖半径 {_stationCoverR:F1}m");
                     BuildGridWaypoints();
                     _phase = Phase.Relay; _gridCursor = 0;
                 }
@@ -308,6 +335,38 @@ namespace DSPBlueprintOffset
         }
 
         /// <summary>
+        /// 覆盖共享：在本井与另一口未覆盖井的中点试摆一座共享站（一座罩多井）。
+        /// 中点须露出水面、不压印章（离所有印章中心 ≥StampClearance）、不与既有站互叠；
+        /// 取覆盖未覆盖井最多者（至少 2 口才值得共享）。无合适中点返回 false（退回井后扇形探）。
+        /// </summary>
+        private bool PlaceSharedMidpoint(int idx)
+        {
+            Vector3 a = _placedPos[idx];
+            int bestScore = 1;                 // 须 ≥2（本井 + 至少一口邻井）才算共享
+            Vector3 best = Vector3.zero; bool found = false;
+            for (int j = 0; j < _placedPos.Count; j++)
+            {
+                if (j == idx || _wellCovered[j]) continue;
+                Vector3 b = _placedPos[j];
+                if ((a - b).magnitude > 2f * _stationCoverR) continue;   // 中点罩不住两口
+                Vector3 mid = (a + b).normalized * a.magnitude;
+                if (mid.magnitude < _seaLevel) continue;                 // 水下不摆
+                if (TooCloseToStation(mid)) continue;                    // 防互叠
+                if (TooCloseToStamp(mid)) continue;                      // 防压印章
+                int score = PowerGridKit.CountUncoveredNear(_placedPos, _wellCovered, mid, _stationCoverR);
+                if (score > bestScore) { bestScore = score; best = mid; found = true; }
+            }
+            return found && PlaceSubstationAt(best, a.magnitude);
+        }
+
+        private bool TooCloseToStamp(Vector3 pos)
+        {
+            for (int i = 0; i < _placedPos.Count; i++)
+                if ((_placedPos[i] - pos).sqrMagnitude < StampClearance * StampClearance) return true;
+            return false;
+        }
+
+        /// <summary>
         /// 为每口井在印章背后（-y 半球，避开 +y 的带/PLS 与 +x 的储液罐）扇形探测一座配电站：
         /// 16 方位 × 7/10/13m，取第一个露出水面且不与已有配电站互叠的位置。覆盖半径远大于偏移，必供电。
         /// </summary>
@@ -363,56 +422,16 @@ namespace DSPBlueprintOffset
             return true;
         }
 
-        private float ArcLen(Vector3 a, Vector3 b)
-        {
-            return Mathf.Acos(Mathf.Clamp(Vector3.Dot(a, b), -1f, 1f)) * _realRadius;
-        }
-
         /// <summary>
         /// 配电站坐标建最小生成树（球面弧长，Prim O(n²)），超连结距离的树边等弧长展开成中继航点。
         /// 原生机制：电力节点建成瞬间自动连结「连结距离」内的其他节点 → 间距控到连结距离内即全星球成一张网。
         /// </summary>
         private void BuildGridWaypoints()
         {
-            _gridWalk = new List<Vector3>();
-            _gridWalkRef = new List<int>();
-            int n = _stationPos.Count;
-            if (n < 2) return;
             float conn = _stationDesc != null && _stationDesc.powerConnectDistance > 0f ? _stationDesc.powerConnectDistance : 60f;
-            float reach = conn * GridMargin;
-            var pos = new Vector3[n];
-            for (int i = 0; i < n; i++) pos[i] = _stationPos[i].normalized;
-            var inTree = new bool[n];
-            var dist = new float[n];
-            var parent = new int[n];
-            for (int i = 0; i < n; i++) { dist[i] = float.MaxValue; parent[i] = -1; }
-            dist[0] = 0f;
-            for (int k = 0; k < n; k++)
-            {
-                int u = -1; float best = float.MaxValue;
-                for (int i = 0; i < n; i++) if (!inTree[i] && dist[i] < best) { best = dist[i]; u = i; }
-                if (u < 0) break;
-                inTree[u] = true;
-                for (int v = 0; v < n; v++)
-                {
-                    if (inTree[v]) continue;
-                    float d = ArcLen(pos[u], pos[v]);
-                    if (d < dist[v]) { dist[v] = d; parent[v] = u; }
-                }
-            }
-            for (int v = 1; v < n; v++)
-            {
-                if (parent[v] < 0) continue;
-                float arc = ArcLen(pos[parent[v]], pos[v]);
-                if (arc <= reach) continue;
-                int seg = Mathf.CeilToInt(arc / reach);
-                for (int i = 1; i < seg; i++)
-                {
-                    _gridWalk.Add(Vector3.Slerp(pos[parent[v]], pos[v], (float)i / seg) * _realRadius);
-                    _gridWalkRef.Add(parent[v]);
-                }
-            }
-            DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[油井电网] 配电站 {n} 座，连结距离 {conn:F0}m（步长 {reach:F0}m）→ 中继航点 {_gridWalk.Count} 个");
+            // 4.4.2：与大矿机共用 PowerGridKit 的中继数加权 MST（原纯弧长 MST 会多摆中继）。
+            PowerGridKit.BuildRelayWalk(_stationPos, _realRadius, conn, GridMargin, out _gridWalk, out _gridWalkRef);
+            DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[油井电网] 配电站 {_stationPos.Count} 座，连结距离 {conn:F0}m（步长 {conn * GridMargin:F0}m）→ 中继航点 {_gridWalk.Count} 个");
         }
 
         private bool TakeItem(int itemId)
@@ -467,6 +486,7 @@ namespace DSPBlueprintOffset
         public static int LastRelay { get; private set; }
         public static int LastSkippedUnderwater { get; private set; }
         public static int LastWellTotal { get; private set; }
+        public static int LastSkippedCovered { get; private set; }   // 4.4.2 覆盖共享省下的井数
 
         public static bool IsRunning => _job != null && !_job.Done;
         public static string StatusText => _job != null ? _job.Status : "";
@@ -479,6 +499,7 @@ namespace DSPBlueprintOffset
             LastRelay = j.RelayPlaced;
             LastSkippedUnderwater = j.SkippedUnderwater;
             LastWellTotal = j.WellTotal;
+            LastSkippedCovered = j.SkippedCovered;
         }
 
         public static void Init(ConfigFile cfg)

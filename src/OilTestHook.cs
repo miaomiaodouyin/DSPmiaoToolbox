@@ -343,6 +343,7 @@ namespace DSPBlueprintOffset
                    ",\"substations\":" + OilBlueprintPlacerFeature.LastSubstations +
                    ",\"relay\":" + OilBlueprintPlacerFeature.LastRelay +
                    ",\"skippedUnderwater\":" + OilBlueprintPlacerFeature.LastSkippedUnderwater +
+                   ",\"skippedCovered\":" + OilBlueprintPlacerFeature.LastSkippedCovered +
                    ",\"wellTotal\":" + OilBlueprintPlacerFeature.LastWellTotal +
                    ",\"statusText\":" + Q(OilBlueprintPlacerFeature.StatusText) + "}";
         }
@@ -403,6 +404,58 @@ namespace DSPBlueprintOffset
                 if (v.pos.magnitude < sea) below++; else above++;
             }
             return "{\"seaLevel\":" + sea.ToString("0.##") + ",\"above\":" + above + ",\"below\":" + below + "}";
+        }
+
+        /// <summary>4.4.2 共享电网算法自检（确定性，不依赖存档）：覆盖共享 + 中继数加权 MST。
+        /// 验证 PowerGridKit 的 InitCoveredByExisting / MarkCovered / BuildRelayWalk 正确。</summary>
+        public static string PowerGridSelfTest()
+        {
+            float R = 200f, coverR = 26.5f;
+            // 三个用电设备：c0/c1 相距 ~10m（可共址），c2 距 c0 ~120m（必须独立）。
+            var consumers = new List<Vector3>
+            {
+                new Vector3(R, 0f, 0f),
+                new Vector3(R, 10f, 0f).normalized * R,
+                new Vector3(R, 120f, 0f).normalized * R
+            };
+            // 既有配电站（模拟大矿机摆下的）落在 c0 旁 5m → 应覆盖 c0、c1，不覆盖 c2。
+            var existing = new List<Vector3> { new Vector3(R, 5f, 0f).normalized * R };
+            var covered = new bool[3];
+            PowerGridKit.InitCoveredByExisting(consumers, covered, existing, coverR);
+            bool initOk = covered[0] && covered[1] && !covered[2];
+            // 在 c2 旁落一座新站 → MarkCovered 应只标记 c2。
+            var covered2 = new bool[3];
+            Vector3 newStation = new Vector3(R, 122f, 0f).normalized * R;
+            PowerGridKit.MarkCovered(consumers, covered2, newStation, coverR);
+            bool markOk = !covered2[0] && !covered2[1] && covered2[2];
+            // 中继 MST：三站沿大圆等距 80m，conn=60 margin=0.88 → reach=52.8，每边需 ceil(80/52.8)-1=1 中继，共 2。
+            float ang = 80f / R;
+            var stations = new List<Vector3>
+            {
+                new Vector3(R, 0f, 0f),
+                new Vector3(Mathf.Cos(ang) * R, Mathf.Sin(ang) * R, 0f),
+                new Vector3(Mathf.Cos(2f * ang) * R, Mathf.Sin(2f * ang) * R, 0f)
+            };
+            List<Vector3> walk; List<int> walkRef;
+            PowerGridKit.BuildRelayWalk(stations, R, 60f, 0.88f, out walk, out walkRef);
+            bool relayOk = walk.Count == 2 && walkRef.Count == 2;
+            // 近距三站（间距 30m ≤ reach）→ 0 中继。
+            float ang2 = 30f / R;
+            var near = new List<Vector3>
+            {
+                new Vector3(R, 0f, 0f),
+                new Vector3(Mathf.Cos(ang2) * R, Mathf.Sin(ang2) * R, 0f),
+                new Vector3(Mathf.Cos(2f * ang2) * R, Mathf.Sin(2f * ang2) * R, 0f)
+            };
+            List<Vector3> walk2; List<int> walkRef2;
+            PowerGridKit.BuildRelayWalk(near, R, 60f, 0.88f, out walk2, out walkRef2);
+            bool nearOk = walk2.Count == 0;
+            bool all = initOk && markOk && relayOk && nearOk;
+            return "{\"ok\":" + (all ? "true" : "false") +
+                   ",\"initCoveredByExisting\":" + (initOk ? "true" : "false") +
+                   ",\"markCovered\":" + (markOk ? "true" : "false") +
+                   ",\"relayWeightedMst\":" + (relayOk ? "true" : "false") + ",\"relayCount\":" + walk.Count +
+                   ",\"nearZeroRelay\":" + (nearOk ? "true" : "false") + "}";
         }
     }
 }
