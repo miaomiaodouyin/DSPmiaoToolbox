@@ -194,7 +194,7 @@ internal sealed class GiantMinerPlacementJob
     // —— 电网中继（配电站间自动补中继成网；游戏在节点建成时自动连结连结距离内的节点，无需显式接线） ——
     private readonly bool _gridRelay;            // cfg「矿机间电网中继」
     private readonly List<Vector3> _stationPosList = new List<Vector3>(64); // 已落地配电站位置（球面，含矿机旁各一座）
-    private const float GridMargin = 0.85f;      // 连结距离安全系数（吸收探测位外推偏差）
+    private const float GridMargin = 0.88f;      // 连结距离安全系数：reach=53.5×0.88=47.1m，双侧各外推≤3m 后 47.1+6=53.1≤53.5 原生连结距离，链路必成立（4.4.0 由 0.85 提到 0.88，少摆中继）
     private const int GridProbesPerCall = 12;    // 每帧探测预算（原生验证较贵）
     private List<Vector3> _gridWalk;             // MST 逐段展开的中继航点（球面坐标）
     private int _gridWalkIdx;                    // 当前航点下标
@@ -1788,7 +1788,10 @@ internal sealed class GiantMinerPlacementJob
         float reach = conn * GridMargin;
         var pos = new Vector3[n];
         for (int i = 0; i < n; i++) pos[i] = _stationPosList[i].normalized;
-        // Prim 最小生成树（总中继数最少）
+        // Prim 最小生成树——权重 = 该边需要的中继数（而非弧长）。
+        // 4.4.0 优化：原按弧长建 MST 会选「略超步长」的边（如 46m，需 1 中继）而放弃「恰好≤步长」
+        // 的边（45m，0 中继），平白多摆中继。改以「中继数」为权重：优先把 ≤reach 的边（0 中继）
+        // 连进树，直接最小化中继配电站总数（用户反馈的「卫星配电浪费」主因）。同中继数时再比弧长取短。
         var inTree = new bool[n];
         var dist = new float[n];
         var parent = new int[n];
@@ -1803,8 +1806,10 @@ internal sealed class GiantMinerPlacementJob
             for (int v = 0; v < n; v++)
             {
                 if (inTree[v]) continue;
-                float d = ArcLen(pos[u], pos[v]);
-                if (d < dist[v]) { dist[v] = d; parent[v] = u; }
+                float arc = ArcLen(pos[u], pos[v]);
+                int relays = arc <= reach ? 0 : Mathf.CeilToInt(arc / reach) - 1;
+                float w = relays * 100000f + arc; // 中继数优先，弧长做同权 tie-break
+                if (w < dist[v]) { dist[v] = w; parent[v] = u; }
             }
         }
         int edges = 0;
@@ -1827,7 +1832,7 @@ internal sealed class GiantMinerPlacementJob
     /// <summary>
     /// 逐航点落地中继配电站：围绕航点 36 方位 × 0/1.5/3m 外推探测（中继点周边空旷，0 偏移优先），
     /// 原生验证通过即落地。单个航点全探测失败则跳过该点（该段链路可能断开，记日志不影响其他段）。
-    /// 相邻航点设计间距 ≤ 连结距离×0.85，双方各外推最多 3m 后仍 ≤ 原生连结距离，链接必然成立。
+    /// 相邻航点设计间距 ≤ 连结距离×0.88，双方各外推最多 3m 后仍 ≤ 原生连结距离，链接必然成立。
     /// </summary>
     private void DoGridLink()
     {

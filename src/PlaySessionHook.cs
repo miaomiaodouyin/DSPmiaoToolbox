@@ -172,11 +172,25 @@ namespace DSPBlueprintOffset
                 if (best > maxD) maxD = best;
                 if (best < minD) minD = best;
             }
+            // 电网连通性：配电站两两弦距≤原生连结距离(53.5)即互联，并查集数连通分量。
+            // =1 表示全星球配电站合成一张网（中继链路无断点）；>1 表示有孤立网段。
+            float connD = 53.5f;
+            try { ItemProto st2 = LDB.items.Select(2212); if (st2 != null && st2.prefabDesc != null && st2.prefabDesc.powerConnectDistance > 0f) connD = st2.prefabDesc.powerConnectDistance; } catch { }
+            int sn = subs.Count;
+            var uf = new int[sn]; for (int i = 0; i < sn; i++) uf[i] = i;
+            System.Func<int, int> find = null;
+            find = x => { while (uf[x] != x) { uf[x] = uf[uf[x]]; x = uf[x]; } return x; };
+            float conn2 = connD * connD;
+            for (int i = 0; i < sn; i++)
+                for (int j = i + 1; j < sn; j++)
+                    if ((subs[i] - subs[j]).sqrMagnitude <= conn2) { int ri = find(i), rj = find(j); if (ri != rj) uf[ri] = rj; }
+            int components = 0; for (int i = 0; i < sn; i++) if (find(i) == i) components++;
             return "{\"status\":\"ok\",\"miners\":" + miners + ",\"subs\":" + subs.Count +
                    ",\"covered\":" + covered + ",\"uncovered\":" + uncovered +
                    ",\"coverR\":" + coverR.ToString("F1") +
                    ",\"maxDist\":" + (miners > 0 ? maxD.ToString("F1") : "0") +
                    ",\"minDist\":" + (miners > 0 ? minD.ToString("F1") : "0") +
+                   ",\"gridComponents\":" + components +
                    ",\"stationPlaced\":" + GiantMinerPlacerFeature.LastStationPlaced +
                    ",\"relayPlaced\":" + GiantMinerPlacerFeature.LastRelayPlaced +
                    ",\"stationSkippedCovered\":" + GiantMinerPlacerFeature.LastStationSkippedCovered + "}";
@@ -220,6 +234,70 @@ namespace DSPBlueprintOffset
                    ",\"avgNN\":" + (n > 0 ? (sumNN / n).ToString("F1") : "0") +
                    ",\"minNN\":" + (n > 0 ? minNN.ToString("F1") : "0") +
                    ",\"maxNN\":" + (n > 0 ? maxNN.ToString("F1") : "0") + "}";
+        }
+
+        /// <summary>权威核实卫星配电站覆盖/连接半径：
+        /// (1) 直接读 LDB 各电力节点 prefabDesc 的 powerCoverRadius/powerConnectDistance；
+        /// (2) 读当前星球 PowerSystem.nodePool 里已放置 2212 节点的真实 coverRadius（游戏运行时实际用的值）；
+        /// (3) 用游戏自己的 consumerPool.plugPos + networkId 实测每座配电站覆盖到的耗电建筑最远距离。
+        /// 三路对照，确认覆盖半径到底是多少。</summary>
+        public static string PlaySubstationSpec()
+        {
+            if (!GameMain.isRunning || GameMain.data == null) return NoSave();
+            var sb = new System.Text.StringBuilder();
+            sb.Append("{\"status\":\"ok\",\"ldb\":[");
+            bool first = true;
+            for (int id = 2210; id <= 2214; id++)
+            {
+                try
+                {
+                    ItemProto it = LDB.items.Select(id);
+                    if (it == null || it.prefabDesc == null) continue;
+                    if (!first) sb.Append(","); first = false;
+                    sb.Append("{\"id\":").Append(id)
+                      .Append(",\"name\":\"").Append(it.name).Append("\"")
+                      .Append(",\"isPowerNode\":").Append(it.prefabDesc.isPowerNode ? "true" : "false")
+                      .Append(",\"coverR\":").Append(it.prefabDesc.powerCoverRadius.ToString("F2"))
+                      .Append(",\"connD\":").Append(it.prefabDesc.powerConnectDistance.ToString("F2")).Append("}");
+                }
+                catch { }
+            }
+            sb.Append("],\"runtimeNodes\":[");
+            PlanetFactory f = F();
+            if (f != null && f.powerSystem != null)
+            {
+                PowerSystem ps = f.powerSystem;
+                first = true;
+                int shown = 0;
+                for (int i = 1; i < ps.nodeCursor && i < ps.nodePool.Length && shown < 8; i++)
+                {
+                    var nd = ps.nodePool[i];
+                    if (nd.id != i) continue;
+                    int eid = nd.entityId;
+                    if (eid <= 0 || eid >= f.entityPool.Length) continue;
+                    var e = f.entityPool[eid];
+                    if (e.id != eid || e.protoId != 2212) continue;
+                    // 实测：同 networkId 的耗电建筑 plugPos 到该节点的最远/最近弦距
+                    float maxD = 0f, minD = float.MaxValue; int cnt = 0;
+                    for (int c = 1; c < ps.consumerCursor && c < ps.consumerPool.Length; c++)
+                    {
+                        var cs = ps.consumerPool[c];
+                        if (cs.id != c || cs.networkId != nd.networkId || cs.networkId == 0) continue;
+                        float d = (cs.plugPos - e.pos).magnitude;
+                        if (d > maxD) maxD = d; if (d < minD) minD = d; cnt++;
+                    }
+                    if (!first) sb.Append(","); first = false; shown++;
+                    sb.Append("{\"node\":").Append(i)
+                      .Append(",\"coverRadius\":").Append(nd.coverRadius.ToString("F2"))
+                      .Append(",\"connectDistance\":").Append(nd.connectDistance.ToString("F2"))
+                      .Append(",\"net\":").Append(nd.networkId)
+                      .Append(",\"consumers\":").Append(cnt)
+                      .Append(",\"maxPlugDist\":").Append(cnt > 0 ? maxD.ToString("F1") : "0")
+                      .Append(",\"minPlugDist\":").Append(cnt > 0 ? minD.ToString("F1") : "0").Append("}");
+                }
+            }
+            sb.Append("]}");
+            return sb.ToString();
         }
 
         /// <summary>拆除本星球所有大矿机+卫星配电站(2212)（实体+虚影），还原干净星球用于覆盖共享正向测试。
