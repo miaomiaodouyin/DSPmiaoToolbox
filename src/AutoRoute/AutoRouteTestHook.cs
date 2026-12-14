@@ -67,6 +67,7 @@ namespace DSPBlueprintOffset
               .Append(",\"lastAdded\":").Append(AutoRouteLogic.LastAdded)
               .Append(",\"lastRemoved\":").Append(AutoRouteLogic.LastRemoved)
               .Append(",\"running\":").Append(B(AutoRouteLogic.Running))
+              .Append(",\"passSerial\":").Append(AutoRouteLogic.PassSerial)
               .Append(",\"lastResult\":").Append(Q(AutoRouteLogic.LastResult))
               .Append("}");
             return sb.ToString();

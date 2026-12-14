@@ -68,12 +68,17 @@ namespace DSPBlueprintOffset
         {
             if (_auto != null && _auto.Value != v) { _auto.Value = v; Save(); }
             AutoRouteLogic.AutoEnabled = v;
+            // 打开自动时立刻跑一次，别让玩家等满一个周期（1800 tick）
+            if (v && !StandalonePresent) AutoRouteLogic.RequestManual();
         }
 
+        /// <summary>忽略气态采集站开关。切换后立刻重算一次——否则要等下一个自动周期（最长 30 秒）
+        /// 才看得到航路增减，玩家会以为开关没反应。</summary>
         internal static void SetIgnoreCollectors(bool v)
         {
             if (_ignore != null && _ignore.Value != v) { _ignore.Value = v; Save(); }
             AutoRouteLogic.IgnoreCollectors = v;
+            if (!StandalonePresent) AutoRouteLogic.RequestManual();
         }
 
         internal static void SetMult(int v)

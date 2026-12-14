@@ -28,6 +28,8 @@ namespace DSPBlueprintOffset
         internal static int OwnRouteCount;
         internal static string LastResult = L10n.T("尚未配发", "Not assigned yet");
         internal static bool Running;
+        /// <summary>每跑一次配发/恢复就 +1（界面与验收用来确认「开关一动就真的重算了」）。</summary>
+        internal static int PassSerial;
 
         // 自有航路展示快照（最多 50 行）：由逻辑线程重建，界面读这个不可变数组。
         internal const int MaxRouteLines = 70;        // 界面一次可见的航路行数（4.3.8 起 +20 行）
@@ -60,6 +62,7 @@ namespace DSPBlueprintOffset
             _manualFlag = false;
             if (autoDue) _nextAutoTick = time + AutoIntervalTicks;
 
+            PassSerial++;
             Running = true;
             try
             {
