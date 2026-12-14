@@ -296,7 +296,22 @@ namespace DSPBlueprintOffset
                       .Append(",\"minPlugDist\":").Append(cnt > 0 ? minD.ToString("F1") : "0").Append("}");
                 }
             }
-            sb.Append("]}");
+            sb.Append("],\"grid\":{");
+            try
+            {
+                var pl = f.planet;
+                float seg = pl.aux.mainGrid.segment; float rr = pl.realRadius;   // 网格段数取 mainGrid.segment（planet.segment 是另一粗字段）
+                float gridMeter = rr * (Mathf.PI * 2f / (seg * 5f));   // 水平一格弧长（赤道）
+                float coverR2212 = 26.5f;
+                try { ItemProto st = LDB.items.Select(2212); if (st != null && st.prefabDesc != null && st.prefabDesc.powerCoverRadius > 0f) coverR2212 = st.prefabDesc.powerCoverRadius; } catch { }
+                sb.Append("\"segment\":").Append(seg)
+                  .Append(",\"realRadius\":").Append(rr.ToString("F1"))
+                  .Append(",\"gridMeter\":").Append(gridMeter.ToString("F4"))
+                  .Append(",\"coverR2212\":").Append(coverR2212.ToString("F2"))
+                  .Append(",\"coverageInGrids\":").Append((coverR2212 / gridMeter).ToString("F2"));
+            }
+            catch { sb.Append("\"error\":1"); }
+            sb.Append("}}");
             return sb.ToString();
         }
 
