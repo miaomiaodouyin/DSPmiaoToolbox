@@ -407,6 +407,15 @@ namespace DSPBlueprintOffset
                         {
                             LogToolboxWarning("原版崩溃修复：CalculateDamageIncoming 判空补丁挂载失败：" + exCdi);
                         }
+                        try
+                        {
+                            _harmony.PatchAll(typeof(Patch_RunBehaviorDefenseGroundBoundsGuard));
+                            LogToolbox("联机崩溃兜底：RunBehavior_Defense_Ground 弹丸池越界守卫已挂载（Nebula 地面敌人战斗第一帧索引越界，索引合法时恒不触发）。");
+                        }
+                        catch (Exception exRbd)
+                        {
+                            LogToolboxWarning("联机崩溃兜底：RunBehavior_Defense_Ground 越界守卫挂载失败：" + exRbd);
+                        }
                     }
                     AbnormalityGuard.Init(_pluginConfig);        // 屏蔽官方异常统计检查（隐藏功能，cfg 屏蔽异常检查/Enabled）
                     DispenserNreShield.TryInstall(_harmony, _pluginConfig);   // 补货器空引用护盾（SampleAndHoldSim×Nebula 组合兜底，3.6.19）
