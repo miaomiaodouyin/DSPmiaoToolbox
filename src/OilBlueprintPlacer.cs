@@ -26,7 +26,8 @@ namespace DSPBlueprintOffset
         private const int FlattenBrush = 5;          // 整平刷半径（reformSize 为 int）
         private const float FlattenRadiusFactor = 1.6f;
         private const float StationSpacing = 4f;     // 中继配电站之间最小间距（防互叠）
-        private const float GridMargin = 0.88f;      // 电网中继步长安全系数（4.4.2 与大矿机统一，原 0.85）
+        private const float GridMargin = 0.98f;      // 电网中继步长安全系数（4.4.7 放宽迭代最优：0.88→0.98，74→70 座配电站；
+                                                     // 实测 0.98/0.99/1.00 同为 70 座且 1 网，1.01 断链成 2 网；取 0.98 留 ~1.2m 弦长余量抗摆放偏移）
 
         private enum Phase { Stamps, Relay, Finished }
 
@@ -373,7 +374,7 @@ namespace DSPBlueprintOffset
         {
             float relayConn = _stationDesc != null && _stationDesc.powerConnectDistance > 0f ? _stationDesc.powerConnectDistance : 60f;
             float teslaConn = _teslaDesc != null && _teslaDesc.powerConnectDistance > 0f ? _teslaDesc.powerConnectDistance : 16f;
-            PowerGridKit.BuildRelayWalkEndpoints(_teslaPos, _realRadius, teslaConn, relayConn, GridMargin, out _gridWalk, out _gridWalkRef);
+            PowerGridKit.BuildRelayWalkEndpoints(_teslaPos, _realRadius, teslaConn, relayConn, PowerGridKit.EffectiveMargin(GridMargin), out _gridWalk, out _gridWalkRef);
             DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[油井电网] 感应塔节点 {_teslaPos.Count} 座（塔连结 {teslaConn:F0}m），中继配电站连结 {relayConn:F0}m（步长 {relayConn * GridMargin:F0}m）→ 中继航点 {_gridWalk.Count} 个");
         }
 

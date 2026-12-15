@@ -194,7 +194,8 @@ internal sealed class GiantMinerPlacementJob
     // —— 电网中继（配电站间自动补中继成网；游戏在节点建成时自动连结连结距离内的节点，无需显式接线） ——
     private readonly bool _gridRelay;            // cfg「矿机间电网中继」
     private readonly List<Vector3> _stationPosList = new List<Vector3>(64); // 已落地配电站位置（球面，含矿机旁各一座）
-    private const float GridMargin = 0.88f;      // 连结距离安全系数：reach=53.5×0.88=47.1m，双侧各外推≤3m 后 47.1+6=53.1≤53.5 原生连结距离，链路必成立（4.4.0 由 0.85 提到 0.88，少摆中继）
+    private const float GridMargin = 0.98f;      // 连结距离安全系数（4.4.7 放宽迭代最优：0.88→0.98，reach=53.5×0.98=52.4m，弦长≈52.3m，留 ~1.2m 余量抗摆放偏移）。
+                                                 // 实测 0.98/0.99/1.00 同为最少配电站且 1 网，1.01 断链；0.88 的「双侧外推 6m 仍≤53.5」是 worst-case 保证，0.98 依赖实际偏移较小（平坦地形成立）。
     private const int GridProbesPerCall = 12;    // 每帧探测预算（原生验证较贵）
     private List<Vector3> _gridWalk;             // MST 逐段展开的中继航点（球面坐标）
     private int _gridWalkIdx;                    // 当前航点下标
@@ -1784,7 +1785,7 @@ internal sealed class GiantMinerPlacementJob
         // 4.4.5：把油井电力感应塔(2201) + 既有配电站(2212) 作为锚点纳入电网计算——新配电站直接连进
         // 既有电网（含油井网），不再各算各的成孤岛；锚点预先入树，只为新站补中继，中继数只减不增。
         var existing = PowerGridKit.ExcludeNear(PowerGridKit.CollectExistingPowerNodes(_factory), _stationPosList, 2f);
-        PowerGridKit.BuildRelayWalkAnchored(_stationPosList, conn, existing, _realRadius, conn, GridMargin, out _gridWalk, out _gridWalkRef, out _gridNodePos);
+        PowerGridKit.BuildRelayWalkAnchored(_stationPosList, conn, existing, _realRadius, conn, PowerGridKit.EffectiveMargin(GridMargin), out _gridWalk, out _gridWalkRef, out _gridNodePos);
         DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网中继] 新配电站 {_stationPosList.Count} 座 + 既有电力节点 {existing.Count} 个（含油井感应塔），连结距离 {conn:F0}m（步长 {conn * GridMargin:F0}m）→ 中继航点 {_gridWalk.Count} 个");
     }
 

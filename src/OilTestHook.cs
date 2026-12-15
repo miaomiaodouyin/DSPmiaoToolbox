@@ -646,6 +646,14 @@ namespace DSPBlueprintOffset
                    (proto >= 2203 && proto <= 2209);
         }
 
+        /// <summary>4.4.7 调参：设置电网步长安全系数全局覆盖（intArg=margin×1000，880=0.880 / 950=0.950 / 1000=1.0；0=恢复各类默认）。
+        /// 放宽→中继间距变大→中继数变少；超过原生连结距离会断链成多网。配合 GridNetworkCensus 迭代找「最宽且 1 网」最优。</summary>
+        public static string SetGridMargin(int marginMilli)
+        {
+            PowerGridKit.MarginOverride = marginMilli > 0 ? marginMilli / 1000f : 0f;
+            return "{\"status\":\"ok\",\"marginOverride\":" + PowerGridKit.MarginOverride.ToString("0.###") + "}";
+        }
+
         /// <summary>4.4.6 诊断：只建成感应塔(2201)虚影、中继配电站(2212)仍留虚影，数感应塔 networkId 分布。
         /// 复现玩家「只建了电塔、中继还没建」时看到的多电网现象——若 networks&gt;1 说明电网靠中继建成才连通。</summary>
         public static string OilGridTeslaOnly()

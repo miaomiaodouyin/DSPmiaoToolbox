@@ -15,6 +15,11 @@ namespace DSPBlueprintOffset
     /// </summary>
     internal static class PowerGridKit
     {
+        /// <summary>4.4.7 步长安全系数全局调参口（仿真迭代用）：&gt;0 时覆盖油井/大矿机各自的 GridMargin 常量。
+        /// 默认 0 = 用各类自己的常量（0.88）。放宽该值→中继间距变大→中继数变少，但超过原生连结距离会断链。</summary>
+        public static float MarginOverride = 0f;
+        public static float EffectiveMargin(float def) { return MarginOverride > 0f ? MarginOverride : def; }
+
         /// <summary>归一化球面上两点的弧长（米）。a/b 须已归一化。</summary>
         public static float ArcLen(Vector3 a, Vector3 b, float radius)
         {
