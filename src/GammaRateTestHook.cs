@@ -31,6 +31,7 @@ namespace DSPBlueprintOffset
                     if (p.Postfixes != null) postfixes = p.Postfixes.Count;
                 }
                 return "{\"interval\":" + GammaAngleRateFeature.Rate + ",\"prefixes\":" + prefixes + ",\"postfixes\":" + postfixes +
+                       ",\"sash\":" + (GammaAngleRateFeature.SashEnabled ? "true" : "false") +
                        ",\"total\":" + GammaAngleRateFeature.TotalCalls + ",\"real\":" + GammaAngleRateFeature.RealCalcs +
                        ",\"hits\":" + GammaAngleRateFeature.CacheHits + "}";
             }

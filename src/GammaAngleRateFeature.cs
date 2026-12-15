@@ -26,6 +26,27 @@ namespace DSPBlueprintOffset
 
         private static ConfigEntry<int> _rateEntry;
 
+        // ★ SampleAndHoldSim 让位（m07970 用户指示）：SASH（GUID starfi5h.SampleAndHoldSim）
+        //   自己把 gamma 角度计算降为 20-tick 并行段（GameLogic._power_gen_gamma_parallel，
+        //   栈采样实证）—— 它在场时本滑条直通（等价原版每帧重算，SASH 的降频层在其内部生效），
+        //   避免两层节流互相打架。检测一次缓存；SASH 卸载后重进游戏即恢复本功能。
+        private static bool? _sashOn;
+        internal static bool SashEnabled
+        {
+            get
+            {
+                if (_sashOn.HasValue) return _sashOn.Value;
+                try
+                {
+                    var infos = BepInEx.Bootstrap.Chainloader.PluginInfos;   // BepInEx 5.4+ 公开：GUID → PluginInfo
+                    if (infos != null && infos.ContainsKey("starfi5h.SampleAndHoldSim")) { _sashOn = true; return true; }
+                }
+                catch { }
+                _sashOn = false;
+                return false;
+            }
+        }
+
         /// <summary>当前间隔 N tick（1~30，cfg 持久化）。读热路径：每帧每接收站一次，走本地缓存。</summary>
         public static int Rate
         {
@@ -139,6 +160,7 @@ namespace DSPBlueprintOffset
         static bool Prefix(PowerGeneratorComponent __instance, ref long __result)
         {
             GammaAngleRateFeature.CountCall();
+            if (GammaAngleRateFeature.SashEnabled) { GammaAngleRateFeature.CountReal(); return true; }   // SASH 在场：让位
             GammaAngleRateFeature.DiagWho(__instance.id);
             int k = GammaAngleRateFeature.Rate;
             if (k <= 1) { GammaAngleRateFeature.CountReal(); return true; }   // 快路径：原版行为
@@ -155,7 +177,7 @@ namespace DSPBlueprintOffset
         static void Postfix(PowerGeneratorComponent __instance, long __result)
         {
             int k = GammaAngleRateFeature.Rate;
-            if (k > 1) GammaAngleRateFeature.Store(__instance.id, k, __result);
+            if (k > 1 && !GammaAngleRateFeature.SashEnabled) GammaAngleRateFeature.Store(__instance.id, k, __result);
         }
     }
 }

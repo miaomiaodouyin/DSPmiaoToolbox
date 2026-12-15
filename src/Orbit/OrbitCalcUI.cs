@@ -318,6 +318,11 @@ namespace DSPBlueprintOffset
         private static string GammaRateText()
         {
             // m07797：滑条语义 = 对日角度计算间隔（节流每帧重算），1=每帧原版，越大越省 CPU
+            // m07970：SampleAndHoldSim 在场时它自带 gamma 降频层 → 本滑条让位（直通）
+            if (GammaAngleRateFeature.SashEnabled)
+                return L10n.T(
+                    "检测到 SampleAndHoldSim：其自带 gamma 降频，本滑条自动让位（不生效）",
+                    "SampleAndHoldSim detected: it already throttles gamma — this slider yields (inactive)");
             return L10n.T(
                 "对日角度计算间隔：" + GammaAngleRateFeature.Rate + " tick（1=每帧重算·原版；越大每站重算越稀，计算量 ≈1/N）",
                 "Sun-angle recompute interval: " + GammaAngleRateFeature.Rate + " ticks (1 = every frame, vanilla; higher = less recomputing, cost ~1/N)");

@@ -2601,10 +2601,20 @@ namespace DSPBlueprintOffset
                             _gammaRateSliderInit = true;
                         }
                         int curRate = Mathf.RoundToInt(_gammaRateSlider);
+                        if (GammaAngleRateFeature.SashEnabled)
+                        {
+                            GUILayout.Label(L10n.T(
+                                "检测到 SampleAndHoldSim：其自带 gamma 降频，本滑条自动让位（不生效）",
+                                "SampleAndHoldSim detected: it already throttles gamma — this slider yields (inactive)"),
+                                GUI.skin.label, Array.Empty<GUILayoutOption>());
+                        }
+                        else
+                        {
                         GUILayout.Label(L10n.T(
                             "对日角度计算间隔：" + curRate + " tick（1=每帧重算·原版；越大越省 CPU）",
                             "Sun-angle recompute interval: " + curRate + " ticks (1 = every frame, vanilla; higher saves CPU)"),
                             GUI.skin.label, Array.Empty<GUILayoutOption>());
+                        }
                         float newRate = GUILayout.HorizontalSlider(_gammaRateSlider, GammaAngleRateFeature.MinRate,
                             GammaAngleRateFeature.MaxRate);
                         if (Mathf.RoundToInt(newRate) != curRate)
