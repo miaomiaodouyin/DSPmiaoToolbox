@@ -164,16 +164,20 @@ namespace DSPBlueprintOffset
     [HarmonyPatch(typeof(PowerGeneratorComponent), nameof(PowerGeneratorComponent.EnergyCap_Gamma_Req))]
     internal static class Patch_GammaAngleRate
     {
+        // ★ m08104 修复：标记「本调用是否真的跑了原方法」。外推跳过的 tick 不能 Store——
+        //   否则基线被外推值自身刷新、slope 归零、stg 冻结在台阶上（= 渲染层闪烁的根因）。
+        [ThreadStatic] private static bool _ranOriginal;
+
         // 返回 false = 跳过原方法（外推合成结果）；true = 照常重算。
         // struct __instance 经 Harmony 按引用注入（指向 genPool[i] 原地），字段写回生效。
         static bool Prefix(PowerGeneratorComponent __instance, ref long __result, float eta)
         {
+            _ranOriginal = false;
             GammaAngleRateFeature.CountCall();
-            if (GammaAngleRateFeature.SashEnabled) { GammaAngleRateFeature.CountReal(); return true; }   // SASH 在场：让位
+            if (GammaAngleRateFeature.SashEnabled) { GammaAngleRateFeature.CountReal(); _ranOriginal = true; return true; }   // SASH 在场：让位
             GammaAngleRateFeature.DiagWho(__instance.id);
             int k = GammaAngleRateFeature.Rate;
-            if (k <= 1) { GammaAngleRateFeature.CountReal(); return true; }   // 快路径：原版行为
-
+            if (k <= 1) { GammaAngleRateFeature.CountReal(); _ranOriginal = true; return true; }   // 快路径：原版行为
             if (GammaAngleRateFeature.TryGetEntry(__instance.id, k, out float strength, out float slope, out long baseTick))
             {
                 GammaAngleRateFeature.CountHit();
@@ -198,14 +202,20 @@ namespace DSPBlueprintOffset
                 return false;
             }
             GammaAngleRateFeature.CountReal();   // 新 bucket / 新站 / 间隔变了 → 原方法重算
+            _ranOriginal = true;
             return true;
         }
 
-        static void Postfix(PowerGeneratorComponent __instance)
+        static void Postfix(PowerGeneratorComponent __instance, ref long __result)
         {
-            int k = GammaAngleRateFeature.Rate;
-            if (k > 1 && !GammaAngleRateFeature.SashEnabled)
-                GammaAngleRateFeature.Store(__instance.id, k, __instance.currentStrength);
+            GammaRateTestHook.WatchSample(ref __instance, __result);   // m08104 观察采样（原方法跑完/跳过合成后）
+            // ★ 只有真实重算的调用才记基线（外推 tick 不能 Store，否则基线被外推值污染、slope 归零）
+            if (_ranOriginal)
+            {
+                int k = GammaAngleRateFeature.Rate;
+                if (k > 1 && !GammaAngleRateFeature.SashEnabled)
+                    GammaAngleRateFeature.Store(__instance.id, k, __instance.currentStrength);
+            }
         }
     }
 }

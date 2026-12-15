@@ -3,6 +3,7 @@
 using System;
 using System.Reflection;
 using HarmonyLib;
+using UnityEngine;
 
 namespace DSPBlueprintOffset
 {
@@ -126,6 +127,86 @@ namespace DSPBlueprintOffset
                        ",\"probeTicks\":\"" + (string.Join(",", GammaAngleRateFeature._probeTicks)) + "\"" +
                        ",\"who1\":\"" + Trunc(GammaAngleRateFeature._who1) + "\"" +
                        ",\"who2\":\"" + Trunc(GammaAngleRateFeature._who2) + "\"}";
+            }
+            catch (Exception e) { return "{\"error\":\"" + e.GetType().Name + ": " + e.Message.Replace("\"", "'") + "\"}"; }
+        }
+        // ============ m08104 闪烁复现：观察钩子 ============
+        // GrObserveStart：锁定首个射线接收站（跨全工厂），此后每次该站进 Req 补丁就记录
+        //   [tick, currentStrength, capacityCurrentTick, warmup, warmupSpeed, 返回值]（cap 300）。
+        // GrObserveDump：返回 CSV。GrTeleport：机甲传送到该站地表旁（相机跟随），供连续截图。
+        internal static int _watchGenId = -1;   // genPool 槽号
+        internal static int _watchFactory = -1; // 所在工厂索引（genId 各工厂独立编号，防串站）
+        internal static readonly System.Collections.Generic.List<string> _watch = new System.Collections.Generic.List<string>(300);
+
+        public static string GrObserveStart()
+        {
+            try
+            {
+                EnsureInit();
+                _watchGenId = -1; _watchFactory = -1; _watch.Clear();
+                if (GameMain.data == null || GameMain.data.factories == null) return "{\"error\":\"no-save\"}";
+                for (int fi = 0; fi < GameMain.data.factoryCount; fi++)
+                {
+                    PlanetFactory f = GameMain.data.factories[fi];
+                    if (f == null || f.powerSystem == null) continue;
+                    var ps = f.powerSystem;
+                    for (int g = 1; g < ps.genCursor && g < ps.genPool.Length; g++)
+                    {
+                        var gen = ps.genPool[g];
+                        if (gen.id != g || !gen.gamma || gen.entityId <= 0) continue;
+                        _watchGenId = g;
+                        _watchFactory = fi;
+                        return "{\"genId\":" + g + ",\"factory\":" + fi + ",\"entityId\":" + gen.entityId +
+                               ",\"planet\":\"" + f.planet.displayName + "\"}";
+                    }
+                }
+                return "{\"error\":\"no-gamma-generator\"}";
+            }
+            catch (Exception e) { return "{\"error\":\"" + e.GetType().Name + ": " + e.Message.Replace("\"", "'") + "\"}"; }
+        }
+
+        public static string GrObserveDump()
+        {
+            try
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append("{\"genId\":").Append(_watchGenId).Append(",\"n\":").Append(_watch.Count).Append(",\"rows\":\"");
+                sb.Append("tick,stg,cap,warm,wspeed,ret\\n");
+                lock (_watch) { foreach (string r in _watch) sb.Append(r.Replace("\"", "")); }
+                sb.Append("\"}");
+                return sb.ToString();
+            }
+            catch (Exception e) { return "{\"error\":\"" + e.GetType().Name + "\"}"; }
+        }
+
+        internal static void WatchSample(ref PowerGeneratorComponent gen, long ret)
+        {
+            if (_watchGenId != gen.id || _watch.Count >= 300) return;
+            lock (_watch) _watch.Add(GameMain.gameTick + "," + gen.currentStrength.ToString("F4") + "," +
+                gen.capacityCurrentTick + "," + gen.warmup.ToString("F4") + "," + gen.warmupSpeed.ToString("E2") + "," + ret + "\\n");
+        }
+
+        /// <summary>机甲传送到观察站旁（跨星球也行；等待游戏自动加载）。站顶上方 40m 看天线。</summary>
+        public static string GrTeleport()
+        {
+            try
+            {
+                if (GameMain.data == null || GameMain.data.factories == null) return "{\"error\":\"no-save\"}";
+                if (_watchGenId < 0 || _watchFactory < 0) return "{\"error\":\"call GrObserveStart first\"}";
+                PlanetFactory f = GameMain.data.factories[_watchFactory];
+                if (f == null || f.powerSystem == null) return "{\"error\":\"factory-gone\"}";
+                var ps = f.powerSystem;
+                var gen = ps.genPool[_watchGenId];
+                if (gen.id != _watchGenId) return "{\"error\":\"gen-gone\"}";
+                Vector3 lpos = f.entityPool[gen.entityId].pos;
+                PlanetData pd = f.planet;
+                VectorLF3 up = new VectorLF3(lpos.x, lpos.y, lpos.z);
+                up = up.normalized;
+                VectorLF3 world = pd.uPosition + up * (pd.realRadius + 40.0);
+                var player = GameMain.mainPlayer;
+                player.uPosition = world;
+                player.uRotation = Quaternion.LookRotation((Vector3)(-(Vector3)up));
+                return "{\"teleported\":true,\"planet\":\"" + pd.displayName + "\",\"planetId\":" + pd.id + "}";
             }
             catch (Exception e) { return "{\"error\":\"" + e.GetType().Name + ": " + e.Message.Replace("\"", "'") + "\"}"; }
         }
