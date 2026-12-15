@@ -22,6 +22,7 @@ namespace DSPBlueprintOffset
         private static ConfigEntry<bool> _auto;
         private static ConfigEntry<bool> _ignore;
         private static ConfigEntry<int> _mult;
+        private static ConfigEntry<int> _queue;
 
         /// <summary>检测到独立版并已让位（不挂补丁、不跑逻辑，界面上给出提示）。</summary>
         internal static bool StandalonePresent;
@@ -33,6 +34,11 @@ namespace DSPBlueprintOffset
         internal static int Mult
         {
             get { return Mathf.Clamp(_mult != null ? _mult.Value : 1, MinMult, MaxMult); }
+        }
+        /// <summary>最近优先队列长度：每个（需求,物品）保留前 N 个最近供应星球的航路（1=只最近，保持旧行为）。</summary>
+        internal static int NearestQueueLen
+        {
+            get { return Mathf.Clamp(_queue != null ? _queue.Value : 1, 1, 5); }
         }
 
         internal static void Init(ConfigFile cfg)
@@ -46,6 +52,8 @@ namespace DSPBlueprintOffset
                 true, "忽略气态/轨道采集站：自动配发不把它们当供应源（默认开）。注意它只是不当供应源，不等于不去气态拿货。");
             _mult = cfg.Bind("自动航路/AutoRoute", "轮询倍率",
                 1, "物流塔轮询间隔倍率：1 = 原生，越大调度越慢越省 CPU（1~10）。只放慢派船轮询，不改航线本身。");
+            _queue = cfg.Bind("自动航路/AutoRoute", "最近优先队列",
+                1, "最近优先队列长度（1~5）：每个需求按距离升序保留前 N 个最近供应星球的航路，最近的在队首。1=只连最近（旧行为）；>1=最近的几个供应都连， nearest 缺货时由次近补上。大存档自动并行计算距离。");
 
             SyncMirrors();
             Ready = true;
@@ -61,6 +69,7 @@ namespace DSPBlueprintOffset
         {
             AutoRouteLogic.AutoEnabled = AutoEnabled;
             AutoRouteLogic.IgnoreCollectors = IgnoreCollectors;
+            AutoRouteLogic.NearestQueueLen = NearestQueueLen;
             AutoRoutePatches.DispatchMult = Mult;
         }
 
@@ -86,6 +95,15 @@ namespace DSPBlueprintOffset
             v = Mathf.Clamp(v, MinMult, MaxMult);
             if (_mult != null && _mult.Value != v) { _mult.Value = v; Save(); }
             AutoRoutePatches.DispatchMult = v;
+        }
+
+        /// <summary>最近优先队列长度。切换后立刻重算一次（缓存按队列长度失效）。</summary>
+        internal static void SetNearestQueueLen(int v)
+        {
+            v = Mathf.Clamp(v, 1, 5);
+            if (_queue != null && _queue.Value != v) { _queue.Value = v; Save(); }
+            AutoRouteLogic.NearestQueueLen = v;
+            if (!StandalonePresent) AutoRouteLogic.RequestManual();
         }
 
         /// <summary>一键恢复官方默认（兜底）：倍率=1、自动关、忽略采集站回默认开，

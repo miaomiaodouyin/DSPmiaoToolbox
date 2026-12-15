@@ -4,6 +4,7 @@
 // 维护 astro→astro 航路并打上 comment="[auto]" 标签；只增删自己创建的航路，
 // 玩家手动航路一律不动。确实有变化时才发一次批量 RefreshTraffic。
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace DSPBlueprintOffset
@@ -30,6 +31,22 @@ namespace DSPBlueprintOffset
         internal static bool Running;
         /// <summary>每跑一次配发/恢复就 +1（界面与验收用来确认「开关一动就真的重算了」）。</summary>
         internal static int PassSerial;
+
+        // ---- 4.5.1 大存档并行 + 最近优先队列 ----
+        /// <summary>每个（需求星球,物品）按距离升序保留前 N 个供应星球的航路（1=只最近，保持旧行为；>1=最近优先队列，最近的在队首）。主线程写、逻辑线程读。</summary>
+        internal static int NearestQueueLen = 1;
+        /// <summary>塔数超过此阈值才启用并行聚合/排序（小存档走单线程，零线程开销）。测试钩子可临时调低以在小存档验证并行路径。</summary>
+        internal static int ParallelThreshold = 256;
+        // 分段计时（毫秒，逻辑线程写、界面/钩子读）：聚合 / 距离排序 / 差分应用 / RefreshTraffic。
+        internal static double LastAggregateMs, LastSortMs, LastApplyMs, LastRefreshMs;
+        internal static bool LastParallel;          // 上一次配发是否走了并行路径
+        internal static int LastStationCount;       // 上一次配发扫描的塔数
+        internal static int LastDemandPairs;        // 上一次配发的（需求,物品）任务数
+        internal static bool LastCacheHit;          // 上一次配发是否命中增量缓存（供需未变，跳过聚合+排序）
+        // 增量缓存：供需聚合指纹 + 上次算好的期望航路集。供需没变就整段跳过重算（大存档绝大多数航路稳定）。
+        private static long _lastAggHash;
+        private static int _lastQueueLen;
+        private static HashSet<long> _cachedDesired;
 
         // 自有航路展示快照（最多 50 行）：由逻辑线程重建，界面读这个不可变数组。
         internal const int MaxRouteLines = 70;        // 界面一次可见的航路行数（4.3.8 起 +20 行）
@@ -117,65 +134,48 @@ namespace DSPBlueprintOffset
             GalacticTransport gt = data.galacticTransport;
             AstroData[] astros = data.galaxy.astrosData;
             if (astros == null) return;
-
-            // 1) 按物品聚合「供应星球 / 需求星球」集合。
-            Dictionary<int, HashSet<int>> supplyByItem = new Dictionary<int, HashSet<int>>();
-            Dictionary<int, HashSet<int>> demandByItem = new Dictionary<int, HashSet<int>>();
             StationComponent[] pool = gt.stationPool;
             int cursor = gt.stationCursor;
-            for (int i = 1; i < cursor && i < pool.Length; i++)
-            {
-                StationComponent st = pool[i];
-                if (st == null || st.id <= 0 || st.gid != i) continue;
-                int astro = st.planetId;
-                if (astro <= 0 || astro >= astros.Length) continue;
-                bool skipSupply = IgnoreCollectors && st.isCollector;
-                StationStore[] storage = st.storage;
-                if (storage == null) continue;
-                for (int s = 0; s < storage.Length; s++)
-                {
-                    int item = storage[s].itemId;
-                    if (item <= 0) continue;
-                    if (storage[s].remoteLogic == ELogisticStorage.Supply && !skipSupply)
-                        Add(supplyByItem, item, astro);
-                    else if (storage[s].remoteLogic == ELogisticStorage.Demand)
-                        Add(demandByItem, item, astro);
-                }
-            }
+            if (pool == null) return;
+            bool useParallel = cursor > ParallelThreshold;
+            LastParallel = useParallel;
+            LastStationCount = cursor;
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
 
-            // 2) 目标航路：每个（需求星球, 物品）挑最近的供应星球。
-            HashSet<long> desired = new HashSet<long>();
-            foreach (KeyValuePair<int, HashSet<int>> kv in demandByItem)
+            // 1) 按物品聚合「供应星球 / 需求星球」集合（大存档并行，小存档单线程）。
+            Dictionary<int, HashSet<int>> supplyByItem, demandByItem;
+            Aggregate(pool, cursor, astros.Length, useParallel, out supplyByItem, out demandByItem);
+            long aggHash = HashAgg(supplyByItem, demandByItem, gt.astro2astroBans.Count);
+            LastAggregateMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
+
+            // 2) 目标航路：每个（需求星球,物品）按距离升序取前 N 个供应星球（最近优先队列）。
+            //    增量缓存：供需指纹没变就直接复用上次的期望集，跳过整段距离排序（大存档稳定态的大头收益）。
+            HashSet<long> desired;
+            int queueLen = NearestQueueLen < 1 ? 1 : NearestQueueLen;
+            if (_cachedDesired != null && aggHash == _lastAggHash && queueLen == _lastQueueLen)
             {
-                int item = kv.Key;
-                HashSet<int> supplySet;
-                if (!supplyByItem.TryGetValue(item, out supplySet) || supplySet.Count == 0) continue;
-                foreach (int d in kv.Value)
-                {
-                    if (supplySet.Contains(d)) continue;    // 同星球已有供应，无需星际航路
-                    if (d >= astros.Length) continue;
-                    VectorLF3 dp = astros[d].uPos;
-                    long bestKey = 0; double bestDist = double.MaxValue; bool found = false;
-                    foreach (int s in supplySet)
-                    {
-                        if (s == d || s >= astros.Length) continue;
-                        long key = gt.CalculateAstro2AstroKey(s, d, item);
-                        if (gt.astro2astroBans.Contains(key)) continue;
-                        VectorLF3 sp = astros[s].uPos;
-                        double dx = sp.x - dp.x, dy = sp.y - dp.y, dz = sp.z - dp.z;
-                        double dist = dx * dx + dy * dy + dz * dz;
-                        if (dist < bestDist) { bestDist = dist; bestKey = key; found = true; }
-                    }
-                    if (found) desired.Add(bestKey);
-                }
+                desired = _cachedDesired;
+                LastCacheHit = true;
+                LastDemandPairs = 0;
             }
+            else
+            {
+                LastCacheHit = false;
+                desired = BuildDesired(gt, astros, supplyByItem, demandByItem, queueLen, useParallel);
+                _cachedDesired = desired;
+                _lastAggHash = aggHash;
+                _lastQueueLen = queueLen;
+            }
+            LastSortMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
 
             // 3) 已有的自有航路。
             HashSet<long> existingAuto = new HashSet<long>();
             foreach (KeyValuePair<long, LogisticShipRoute> kv in gt.astro2astroRoutes)
                 if (kv.Value != null && kv.Value.comment == AutoTag) existingAuto.Add(kv.Key);
 
-            // 4) 差分 + 应用（批量，最后只发一次 RefreshTraffic）。
+            // 4) 差分 + 应用（批量，最后只发一次 RefreshTraffic）。写游戏状态必须单线程（逻辑线程）。
             int added = 0, removed = 0;
             foreach (long key in desired)
             {
@@ -198,7 +198,10 @@ namespace DSPBlueprintOffset
                 }
                 removed++;
             }
+            LastApplyMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
             if (added > 0 || removed > 0) gt.RefreshTraffic(0);
+            LastRefreshMs = sw.Elapsed.TotalMilliseconds;
 
             LastAdded = added;
             LastRemoved = removed;
@@ -207,6 +210,160 @@ namespace DSPBlueprintOffset
                 ? L10n.T("无变化（自有航路 " + OwnRouteCount + "）", "No change (own routes " + OwnRouteCount + ")")
                 : "+" + added + " -" + removed + L10n.T("（自有航路 " + OwnRouteCount + "）", " (own routes " + OwnRouteCount + ")");
             RefreshRouteList();
+        }
+
+        /// <summary>聚合供需。useParallel 时每线程局部字典、结束合并（无锁热路径）；否则单线程。
+        /// 只读 stationPool/astros，运行在 GameTick 后缀（游戏逻辑暂停），worker 不碰 Unity API、不改游戏状态。</summary>
+        private static void Aggregate(StationComponent[] pool, int cursor, int astroLen, bool useParallel,
+            out Dictionary<int, HashSet<int>> supplyByItem, out Dictionary<int, HashSet<int>> demandByItem)
+        {
+            supplyByItem = new Dictionary<int, HashSet<int>>();
+            demandByItem = new Dictionary<int, HashSet<int>>();
+            bool ignore = IgnoreCollectors;
+            if (!useParallel)
+            {
+                for (int i = 1; i < cursor && i < pool.Length; i++)
+                    AccumStation(pool[i], i, astroLen, ignore, supplyByItem, demandByItem);
+                return;
+            }
+            object mergeLock = new object();
+            Dictionary<int, HashSet<int>> sup = supplyByItem, dem = demandByItem;
+            Parallel.For(1, cursor,
+                () => new Dictionary<int, HashSet<int>>[2] { new Dictionary<int, HashSet<int>>(), new Dictionary<int, HashSet<int>>() },
+                (i, loop, local) =>
+                {
+                    if (i < pool.Length) AccumStation(pool[i], i, astroLen, ignore, local[0], local[1]);
+                    return local;
+                },
+                local =>
+                {
+                    lock (mergeLock)
+                    {
+                        MergeInto(sup, local[0]);
+                        MergeInto(dem, local[1]);
+                    }
+                });
+        }
+
+        private static void AccumStation(StationComponent st, int gid, int astroLen, bool ignore,
+            Dictionary<int, HashSet<int>> supply, Dictionary<int, HashSet<int>> demand)
+        {
+            if (st == null || st.id <= 0 || st.gid != gid) return;
+            int astro = st.planetId;
+            if (astro <= 0 || astro >= astroLen) return;
+            bool skipSupply = ignore && st.isCollector;
+            StationStore[] storage = st.storage;
+            if (storage == null) return;
+            for (int s = 0; s < storage.Length; s++)
+            {
+                int item = storage[s].itemId;
+                if (item <= 0) continue;
+                if (storage[s].remoteLogic == ELogisticStorage.Supply && !skipSupply) Add(supply, item, astro);
+                else if (storage[s].remoteLogic == ELogisticStorage.Demand) Add(demand, item, astro);
+            }
+        }
+
+        private static void MergeInto(Dictionary<int, HashSet<int>> dst, Dictionary<int, HashSet<int>> src)
+        {
+            foreach (KeyValuePair<int, HashSet<int>> kv in src)
+            {
+                HashSet<int> set;
+                if (!dst.TryGetValue(kv.Key, out set)) { set = new HashSet<int>(); dst[kv.Key] = set; }
+                foreach (int a in kv.Value) set.Add(a);
+            }
+        }
+
+        /// <summary>供需聚合指纹（含 bans 数，ban 变化也会使缓存失效）。用于增量缓存判定。</summary>
+        private static long HashAgg(Dictionary<int, HashSet<int>> supply, Dictionary<int, HashSet<int>> demand, int banCount)
+        {
+            unchecked
+            {
+                long h = 17;
+                foreach (KeyValuePair<int, HashSet<int>> kv in supply)
+                {
+                    h = h * 31 + kv.Key;
+                    foreach (int a in kv.Value) h = h * 31 + a + 1;
+                }
+                foreach (KeyValuePair<int, HashSet<int>> kv in demand)
+                {
+                    h = h * 31 + kv.Key + 2;
+                    foreach (int a in kv.Value) h = h * 31 + a + 3;
+                }
+                h = h * 31 + banCount;
+                return h;
+            }
+        }
+
+        /// <summary>为每个（需求星球,物品）按距离升序取前 queueLen 个供应星球，产出期望航路集。
+        /// 大存档并行排序（per-index 无锁缓冲），小存档单线程。只读 astros/bans，worker 不改游戏状态。</summary>
+        private static HashSet<long> BuildDesired(GalacticTransport gt, AstroData[] astros,
+            Dictionary<int, HashSet<int>> supplyByItem, Dictionary<int, HashSet<int>> demandByItem,
+            int queueLen, bool useParallel)
+        {
+            // 展开成任务表（单线程，廉价）：跳过「同星球已有供应」的需求。
+            List<int> taskItem = new List<int>(256);
+            List<int> taskDemand = new List<int>(256);
+            foreach (KeyValuePair<int, HashSet<int>> kv in demandByItem)
+            {
+                int item = kv.Key;
+                HashSet<int> supplySet;
+                if (!supplyByItem.TryGetValue(item, out supplySet) || supplySet.Count == 0) continue;
+                foreach (int d in kv.Value)
+                {
+                    if (supplySet.Contains(d)) continue;
+                    if (d >= astros.Length) continue;
+                    taskItem.Add(item); taskDemand.Add(d);
+                }
+            }
+            int T = taskItem.Count;
+            LastDemandPairs = T;
+            long[][] perTask = new long[T][];
+            HashSet<long> bans = gt.astro2astroBans;
+            if (useParallel)
+            {
+                Parallel.For(0, T, t =>
+                {
+                    perTask[t] = SortedKeys(astros, bans, supplyByItem[taskItem[t]], taskDemand[t], taskItem[t], queueLen);
+                });
+            }
+            else
+            {
+                for (int t = 0; t < T; t++)
+                    perTask[t] = SortedKeys(astros, bans, supplyByItem[taskItem[t]], taskDemand[t], taskItem[t], queueLen);
+            }
+            HashSet<long> desired = new HashSet<long>();
+            for (int t = 0; t < T; t++)
+            {
+                long[] keys = perTask[t];
+                if (keys == null) continue;
+                for (int k = 0; k < keys.Length; k++) desired.Add(keys[k]);
+            }
+            return desired;
+        }
+
+        /// <summary>单个（需求,物品）：把供应星球按平方距离升序排，取前 queueLen 个，返回航路 key（最近=队首）。
+        /// 纯计算、只读 astros/bans；key 用位打包内联（a|b&lt;&lt;22|item&lt;&lt;44），不调 gt 方法，worker 安全。</summary>
+        private static long[] SortedKeys(AstroData[] astros, HashSet<long> bans, HashSet<int> supplySet, int d, int item, int queueLen)
+        {
+            VectorLF3 dp = astros[d].uPos;
+            List<KeyValuePair<double, long>> cand = new List<KeyValuePair<double, long>>(supplySet.Count);
+            foreach (int s in supplySet)
+            {
+                if (s == d || s >= astros.Length) continue;
+                // 与 GalacticTransport.CalculateAstro2AstroKey 一致：小星球 id 在低位（纯位打包，worker 安全）。
+                int lo = s < d ? s : d, hi = s < d ? d : s;
+                long key = (long)lo | ((long)hi << 22) | ((long)item << 44);
+                if (bans.Contains(key)) continue;
+                VectorLF3 sp = astros[s].uPos;
+                double dx = sp.x - dp.x, dy = sp.y - dp.y, dz = sp.z - dp.z;
+                cand.Add(new KeyValuePair<double, long>(dx * dx + dy * dy + dz * dz, key));
+            }
+            if (cand.Count == 0) return null;
+            cand.Sort((x, y) => x.Key.CompareTo(y.Key));
+            int n = cand.Count < queueLen ? cand.Count : queueLen;
+            long[] keys = new long[n];
+            for (int i = 0; i < n; i++) keys[i] = cand[i].Value;
+            return keys;
         }
 
         /// <summary>逻辑线程：生成最多 50 行自有航路展示文本，每行「供应星球 → 需求星球 · 物品」。
@@ -300,6 +457,40 @@ namespace DSPBlueprintOffset
             HashSet<int> set;
             if (!map.TryGetValue(item, out set)) { set = new HashSet<int>(); map[item] = set; }
             set.Add(astro);
+        }
+
+        /// <summary>测试专用：用真实星球位置合成「items 种物品 × 每物品 supplyPer 供应星球 × demandPer 需求星球」的大存档数据，
+        /// 直接计时并行/单线程的距离排序段（BuildDesired），不创建假塔、不碰真实游戏状态。返回 JSON。</summary>
+        internal static string PerfSynthSort(int items, int supplyPer, int demandPer, int queueLen, bool parallel)
+        {
+            GameData data = GameMain.data;
+            if (data == null || data.galacticTransport == null || data.galaxy == null) return "{\"error\":\"no-save\"}";
+            GalacticTransport gt = data.galacticTransport;
+            AstroData[] astros = data.galaxy.astrosData;
+            if (astros == null || astros.Length < 2) return "{\"error\":\"no-astros\"}";
+            // 收集真实星球 id（有 uPos 的）。
+            List<int> planets = new List<int>(astros.Length);
+            for (int i = 1; i < astros.Length; i++) planets.Add(i);
+            int P = planets.Count;
+            if (P < 2) return "{\"error\":\"too-few-planets\"}";
+            System.Random rng = new System.Random(12345);
+            Dictionary<int, HashSet<int>> supply = new Dictionary<int, HashSet<int>>();
+            Dictionary<int, HashSet<int>> demand = new Dictionary<int, HashSet<int>>();
+            for (int it = 0; it < items; it++)
+            {
+                int item = 1001 + it;   // 合成物品 id（仅用于 key 打包，不查 LDB）
+                HashSet<int> sup = new HashSet<int>(), dem = new HashSet<int>();
+                for (int k = 0; k < supplyPer; k++) sup.Add(planets[rng.Next(P)]);
+                for (int k = 0; k < demandPer; k++) dem.Add(planets[rng.Next(P)]);
+                supply[item] = sup; demand[item] = dem;
+            }
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            HashSet<long> desired = BuildDesired(gt, astros, supply, demand, queueLen < 1 ? 1 : queueLen, parallel);
+            sw.Stop();
+            return "{\"items\":" + items + ",\"supplyPer\":" + supplyPer + ",\"demandPer\":" + demandPer
+                 + ",\"planets\":" + P + ",\"parallel\":" + (parallel ? "true" : "false")
+                 + ",\"sortMs\":" + sw.Elapsed.TotalMilliseconds.ToString("0.###")
+                 + ",\"desiredRoutes\":" + desired.Count + ",\"demandPairs\":" + LastDemandPairs + "}";
         }
     }
 }

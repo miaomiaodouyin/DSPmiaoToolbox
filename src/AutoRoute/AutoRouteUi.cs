@@ -25,6 +25,8 @@ namespace DSPBlueprintOffset
         private static Button _restoreBtn;
         private static AutoRouteSlider _mult;
         private static Text _multValue;
+        private static AutoRouteSlider _queue;
+        private static Text _queueValue;
         private static Text _status;
         private static Text _listHeader;
         private static ScrollRect _scroll;
@@ -103,6 +105,17 @@ namespace DSPBlueprintOffset
             y = Caption(c, y, L10n.T("1 = 原生；越大派船轮询越慢、越省 CPU；只慢派船，不改航线本身",
                      "1 = vanilla; higher = slower dispatch polling and less CPU; routes themselves unchanged"), f, 16f);
 
+            // 最近优先队列长度（4.5.1）：每个需求按距离升序连前 N 个最近供应星球，最近的在队首。
+            UguiKit.NewText(c, "arQueueLabel", X, y + 1f, 72f, 22f, 13, Color.white,
+                TextAnchor.MiddleLeft, false, f).text = L10n.T("最近优先", "Nearest N");
+            _queue = AutoRouteSlider.Create(c, "arQueueSlider", X + 76f, y, 288f, 22f, track, knob,
+                1, 5, AutoRouteFeature.NearestQueueLen, OnQueueChanged);
+            _queueValue = UguiKit.NewText(c, "arQueueValue", X + 370f, y + 1f, 94f, 22f, 13, Color.white,
+                TextAnchor.MiddleRight, false, f);
+            y += 26f;
+            y = Caption(c, y, L10n.T("每个需求连前 N 个最近供应星球（1=只最近）；最近的在队首，缺货由次近补。大存档自动并行算距离",
+                     "Each demand links its N nearest supply planets (1 = nearest only); nearest first, next-nearest covers shortages. Distance computed in parallel on big saves"), f, 16f);
+
             // 状态行（两行：开关态 + 上次配发结果）
             _status = UguiKit.NewText(c, "arStatus", X, y, W, 36f, 13, new Color(0.8f, 0.88f, 0.96f),
                 TextAnchor.UpperLeft, false, f, true);
@@ -168,6 +181,9 @@ namespace DSPBlueprintOffset
             if (_mult != null && _mult.IntValue != AutoRouteFeature.Mult)
                 _mult.SetValueWithoutNotify(AutoRouteFeature.Mult);
             UguiKit.SetText(_multValue, "x" + AutoRouteFeature.Mult);
+            if (_queue != null && _queue.IntValue != AutoRouteFeature.NearestQueueLen)
+                _queue.SetValueWithoutNotify(AutoRouteFeature.NearestQueueLen);
+            UguiKit.SetText(_queueValue, "N=" + AutoRouteFeature.NearestQueueLen);
             if (_status != null)
             {
                 string s = L10n.T("自动:", "Auto:") + (AutoRouteFeature.AutoEnabled ? L10n.T("开", "ON") : L10n.T("关", "OFF"))
@@ -228,6 +244,12 @@ namespace DSPBlueprintOffset
             AutoRouteFeature.SetMult(v);
         }
 
+        private static void OnQueueChanged(int v)
+        {
+            if (AutoRouteFeature.StandalonePresent) return;
+            AutoRouteFeature.SetNearestQueueLen(v);
+        }
+
         private static Toggle ToggleRow(RectTransform c, ref float y, Font f, string label,
             Func<bool> get, Action<bool> set)
         {
@@ -256,6 +278,8 @@ namespace DSPBlueprintOffset
             _restoreBtn = null;
             _mult = null;
             _multValue = null;
+            _queue = null;
+            _queueValue = null;
             _status = null;
             _listHeader = null;
             _scroll = null;

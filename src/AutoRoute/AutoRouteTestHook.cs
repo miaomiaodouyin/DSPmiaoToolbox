@@ -83,6 +83,48 @@ namespace DSPBlueprintOffset
 
         public static string ArSetMult(int v) { AutoRouteFeature.SetMult(v); return AutoRoutePatches.DispatchMult.ToString(); }
 
+        // ---- 4.5.1 大存档并行 + 最近优先队列 探针 ----
+
+        /// <summary>上一次配发的分段计时与并行/缓存状态。</summary>
+        public static string ArPerf()
+        {
+            return "{\"parallel\":" + B(AutoRouteLogic.LastParallel)
+                 + ",\"stations\":" + AutoRouteLogic.LastStationCount
+                 + ",\"demandPairs\":" + AutoRouteLogic.LastDemandPairs
+                 + ",\"cacheHit\":" + B(AutoRouteLogic.LastCacheHit)
+                 + ",\"queueLen\":" + AutoRouteLogic.NearestQueueLen
+                 + ",\"aggregateMs\":" + AutoRouteLogic.LastAggregateMs.ToString("0.###")
+                 + ",\"sortMs\":" + AutoRouteLogic.LastSortMs.ToString("0.###")
+                 + ",\"applyMs\":" + AutoRouteLogic.LastApplyMs.ToString("0.###")
+                 + ",\"refreshMs\":" + AutoRouteLogic.LastRefreshMs.ToString("0.###")
+                 + ",\"ownRoutes\":" + AutoRouteLogic.OwnRouteCount + "}";
+        }
+
+        public static string ArSetQueue(int v) { AutoRouteFeature.SetNearestQueueLen(v); return AutoRouteLogic.NearestQueueLen.ToString(); }
+
+        /// <summary>临时调并行阈值（0=强制并行，便于在小存档验证并行路径；-1 恢复默认 256）。</summary>
+        public static string ArSetParallelThreshold(int v)
+        {
+            AutoRouteLogic.ParallelThreshold = v < 0 ? 256 : v;
+            return AutoRouteLogic.ParallelThreshold.ToString();
+        }
+
+        /// <summary>合成大存档数据计时距离排序段。参数 CSV："items,supplyPer,demandPer,queueLen,parallel(0/1)"。</summary>
+        public static string ArPerfSynth(string csv)
+        {
+            int items = 200, supplyPer = 60, demandPer = 60, queueLen = 1; bool parallel = true;
+            if (!string.IsNullOrEmpty(csv))
+            {
+                string[] p = csv.Split(',');
+                if (p.Length > 0) int.TryParse(p[0], out items);
+                if (p.Length > 1) int.TryParse(p[1], out supplyPer);
+                if (p.Length > 2) int.TryParse(p[2], out demandPer);
+                if (p.Length > 3) int.TryParse(p[3], out queueLen);
+                if (p.Length > 4) parallel = p[4] != "0";
+            }
+            return AutoRouteLogic.PerfSynthSort(items, supplyPer, demandPer, queueLen, parallel);
+        }
+
         public static string ArCountAuto()
         {
             GalacticTransport gt = Gt();
