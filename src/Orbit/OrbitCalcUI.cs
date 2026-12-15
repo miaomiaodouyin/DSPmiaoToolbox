@@ -876,7 +876,8 @@ namespace DSPBlueprintOffset
         // ---------- 子页签 2：射线角度计算器 ----------
         private float BuildGammaPane(RectTransform pane, Sprite pillSpr, Font font)
         {
-            float y = 0f;
+            // m07670（用户）：滑条整体往下移一行（顶部留空行），后续内容随之 +28；返回值再 +28 —— 窗口总高共加两行。
+            float y = 28f;
             // m07572（用户）：射线角度计算倍率滑条 1~30（默认 1=原版）。改的是 EnergyCap_Gamma_Req 的点积斜率 6。
             _gammaRateLabel = NewLabel(pane, "gammaRateLabel", 8f, y + 4f, 464f, 16f, 12, TextMain, font);
             UguiKit.SetText(_gammaRateLabel, GammaRateText());
@@ -909,7 +910,7 @@ namespace DSPBlueprintOffset
             _rankGammaRect = UguiKit.NewRect(pane, "rankGamma", 8f, y, 464f, 176f);
             _rankGammaBoard = RankBoard.Build(_rankGammaRect, font);
             y += 180f;
-            return y;
+            return y + 28f;   // m07670：底部再留一行 → 窗口总高 +56（两行）
         }
 
         private void TickGamma()
