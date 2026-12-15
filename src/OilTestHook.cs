@@ -457,5 +457,84 @@ namespace DSPBlueprintOffset
                    ",\"relayWeightedMst\":" + (relayOk ? "true" : "false") + ",\"relayCount\":" + walk.Count +
                    ",\"nearZeroRelay\":" + (nearOk ? "true" : "false") + "}";
         }
+
+        /// <summary>4.4.3 端点异型中继自检：感应塔(小连结)为节点、卫星配电站(大连结)为中继。
+        /// 验证 BuildRelayWalkEndpoints 的「塔塔直连阈值 vs 塔↔中继步长」区分正确。</summary>
+        public static string PowerGridEndpointSelfTest()
+        {
+            float R = 200f;
+            // 三塔沿大圆：T0=0m, T1=30m, T2=200m。endpointConn=16, relayConn=60, margin=0.88
+            // → direct=14.08, reach=52.8。MST: T0-T1(30m,1中继)+T1-T2(170m,3中继)=4 中继。
+            var tesla = new List<Vector3>
+            {
+                new Vector3(R, 0f, 0f),
+                new Vector3(Mathf.Cos(30f / R) * R, Mathf.Sin(30f / R) * R, 0f),
+                new Vector3(Mathf.Cos(200f / R) * R, Mathf.Sin(200f / R) * R, 0f)
+            };
+            List<Vector3> walk; List<int> walkRef;
+            PowerGridKit.BuildRelayWalkEndpoints(tesla, R, 16f, 60f, 0.88f, out walk, out walkRef);
+            bool countOk = walk.Count == 4 && walkRef.Count == 4;
+            // 两塔相距 10m ≤ direct(14.08) → 塔塔直连，0 中继。
+            var near = new List<Vector3>
+            {
+                new Vector3(R, 0f, 0f),
+                new Vector3(Mathf.Cos(10f / R) * R, Mathf.Sin(10f / R) * R, 0f)
+            };
+            List<Vector3> w2; List<int> r2;
+            PowerGridKit.BuildRelayWalkEndpoints(near, R, 16f, 60f, 0.88f, out w2, out r2);
+            bool nearOk = w2.Count == 0;
+            // 两塔相距 30m > direct 但 ≤ reach → 需 1 中继（不能误判直连）。
+            var mid = new List<Vector3>
+            {
+                new Vector3(R, 0f, 0f),
+                new Vector3(Mathf.Cos(30f / R) * R, Mathf.Sin(30f / R) * R, 0f)
+            };
+            List<Vector3> w3; List<int> r3;
+            PowerGridKit.BuildRelayWalkEndpoints(mid, R, 16f, 60f, 0.88f, out w3, out r3);
+            bool midOk = w3.Count == 1;
+            bool all = countOk && nearOk && midOk;
+            return "{\"ok\":" + (all ? "true" : "false") +
+                   ",\"mixedRelayCount\":" + walk.Count + ",\"countOk\":" + (countOk ? "true" : "false") +
+                   ",\"nearDirectZero\":" + (nearOk ? "true" : "false") +
+                   ",\"midNeedsOneRelay\":" + (midOk ? "true" : "false") + "}";
+        }
+
+        /// <summary>4.4.3 电网连通性实测：建成全部电力节点虚影(2201感应塔+2212中继)后，
+        /// 读 PowerSystem.nodePool 统计感应塔所属独立电网数。全部感应塔同网=油井电网合成一张。</summary>
+        public static string OilGridConnectivity()
+        {
+            PlanetFactory f = F();
+            Player player = GameMain.mainPlayer;
+            if (f == null || player == null) return NoSave();
+            // 先把电力节点虚影驱动原生 BuildFinally 成实体（触发 OnNodeAdded 自动连结）。
+            int built = 0;
+            var ids = new List<int>();
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            {
+                var pd = f.prebuildPool[i];
+                if (pd.id == i && !pd.isDestroyed && (pd.protoId == 2201 || pd.protoId == 2212)) ids.Add(i);
+            }
+            foreach (int id in ids) { try { f.BuildFinally(player, id, false, false); built++; } catch { } }
+            // 统计感应塔(2201)节点的 networkId 分布。
+            var ps = f.powerSystem;
+            var nets = new HashSet<int>();
+            int teslaNodes = 0, relayNodes = 0, isolated = 0;
+            if (ps != null && ps.nodePool != null)
+            {
+                for (int i = 1; i < ps.nodeCursor && i < ps.nodePool.Length; i++)
+                {
+                    var nd = ps.nodePool[i];
+                    if (nd.id != i || nd.entityId <= 0) continue;
+                    int eid = nd.entityId;
+                    if (eid >= f.entityCursor || f.entityPool[eid].id != eid) continue;
+                    int proto = f.entityPool[eid].protoId;
+                    if (proto == 2201) { teslaNodes++; nets.Add(nd.networkId); if (nd.networkId == 0) isolated++; }
+                    else if (proto == 2212) relayNodes++;
+                }
+            }
+            return "{\"status\":\"ok\",\"builtPower\":" + built +
+                   ",\"teslaNodes\":" + teslaNodes + ",\"relayNodes\":" + relayNodes +
+                   ",\"teslaNetworks\":" + nets.Count + ",\"isolatedTesla\":" + isolated + "}";
+        }
     }
 }

@@ -71,6 +71,60 @@ namespace DSPBlueprintOffset
         }
 
         /// <summary>
+        /// 端点异型中继航点（4.4.3 油井用）：端点是蓝图自带的电力感应塔(2201，连结距离 endpointConn 小)，
+        /// 中继是卫星配电站(2212，连结距离 relayConn 大)。原生 OnNodeAdded 实证：两节点按
+        /// 「max(双方连结距离)」判连（PowerSystem.cs:928-933），故感应塔↔配电站按 relayConn 判连、
+        /// 感应塔↔感应塔按 endpointConn 判连。MST 边 D：D≤endpointConn 直连(0 中继)；否则需中继链
+        /// A(塔)-r1-…-rk-B(塔)，每段≤relayConn×margin，k=max(1,ceil(D/reach)-1)。
+        /// 权重=中继数×100000+弧长，优先少中继边。walkRef 为航点所属树边起点端点下标。
+        /// </summary>
+        public static void BuildRelayWalkEndpoints(List<Vector3> endpointPos, float radius,
+            float endpointConn, float relayConn, float margin,
+            out List<Vector3> walk, out List<int> walkRef)
+        {
+            walk = new List<Vector3>();
+            walkRef = new List<int>();
+            int n = endpointPos.Count;
+            if (n < 2) return;
+            float reach = relayConn * margin;          // 中继↔中继 / 塔↔中继 步长
+            float direct = endpointConn * margin;      // 塔↔塔 直连阈值
+            var pos = new Vector3[n];
+            for (int i = 0; i < n; i++) pos[i] = endpointPos[i].normalized;
+            var inTree = new bool[n];
+            var dist = new float[n];
+            var parent = new int[n];
+            for (int i = 0; i < n; i++) { dist[i] = float.MaxValue; parent[i] = -1; }
+            dist[0] = 0f;
+            for (int k = 0; k < n; k++)
+            {
+                int u = -1; float best = float.MaxValue;
+                for (int i = 0; i < n; i++) if (!inTree[i] && dist[i] < best) { best = dist[i]; u = i; }
+                if (u < 0) break;
+                inTree[u] = true;
+                for (int v = 0; v < n; v++)
+                {
+                    if (inTree[v]) continue;
+                    float arc = ArcLen(pos[u], pos[v], radius);
+                    int relays = arc <= direct ? 0 : Mathf.Max(1, Mathf.CeilToInt(arc / reach) - 1);
+                    float w = relays * 100000f + arc;
+                    if (w < dist[v]) { dist[v] = w; parent[v] = u; }
+                }
+            }
+            for (int v = 1; v < n; v++)
+            {
+                if (parent[v] < 0) continue;
+                float arc = ArcLen(pos[parent[v]], pos[v], radius);
+                if (arc <= direct) continue;           // 塔塔直连，无需中继
+                int seg = Mathf.Max(2, Mathf.CeilToInt(arc / reach));
+                for (int i = 1; i < seg; i++)
+                {
+                    walk.Add(Vector3.Slerp(pos[parent[v]], pos[v], (float)i / seg) * radius);
+                    walkRef.Add(parent[v]);
+                }
+            }
+        }
+
+        /// <summary>
         /// 中继数加权 Prim MST → 中继航点。stationPos 为已落地配电站球面坐标；conn 为电力连结距离
         /// （PrefabDesc.powerConnectDistance，异常回退 60m）；margin 为步长安全系数。
         /// 返回 walk（航点球面坐标）+ walkRef（航点所属树边起点配电站下标，水上铺地基的桥面高度基准）。
