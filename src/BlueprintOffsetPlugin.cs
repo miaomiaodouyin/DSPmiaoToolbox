@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -302,6 +302,15 @@ namespace DSPBlueprintOffset
             {
                 _pluginConfig = CreatePluginConfig(out _configPath);
 
+                // 日志开关（默认关）：正式版默认不写任何 Info/Warning 日志，LogOutput.log 保持干净；
+                // 排障时在 cfg 把「写日志」改 true 即恢复。Error（致命失败）不受闸门影响仍会写。
+                // 必须在所有启动日志之前绑定，启动期的「补丁已挂载/已加载」日志也走同一闸门。
+                CfgEnableLog = _pluginConfig.Bind(
+                    UiSection,
+                    "写日志",
+                    false,
+                    "false（默认）= 工具箱不写日志（LogOutput.log 保持干净）；true = 恢复写 Info/Warning 日志（排障时打开）。");
+
                 _hotkeyEntry = _pluginConfig.Bind(
                     HotkeySection,
                     HotkeyKey,
@@ -318,7 +327,7 @@ namespace DSPBlueprintOffset
                 // 戴森球设置（轨道计算器，3.6.22 合并自 DSPOrbitCalc；3.6.23 起内嵌进主窗口页签，不再有独立小窗）：
                 // 挂独立 MonoBehaviour 只为 Update() 分帧扫描步进，无快捷键
                 try { gameObject.AddComponent<OrbitCalcUI>(); }
-                catch (Exception ex) { Logger.LogWarning("OrbitCalcUI 挂载失败（戴森球设置页不可用）: " + ex.Message); }
+                catch (Exception ex) { LogToolboxWarning("OrbitCalcUI 挂载失败（戴森球设置页不可用）: " + ex.Message); }
                 try
                 {
                     _harmony = new Harmony("dsp.blueprintoffset");
@@ -327,16 +336,16 @@ namespace DSPBlueprintOffset
                     {
                         _harmony.Patch(mStates, postfix: new HarmonyMethod(
                             AccessTools.Method(typeof(BlueprintOffsetPlugin), nameof(OnVFInputUpdateGameStates))));
-                        Logger.LogInfo("已挂载“防止点击穿透”补丁：VFInput.UpdateGameStates（鼠标停在窗口上时不穿透到设施）。");
+                        LogToolbox("已挂载“防止点击穿透”补丁：VFInput.UpdateGameStates（鼠标停在窗口上时不穿透到设施）。");
                     }
                     else
                     {
-                        Logger.LogWarning("找不到 VFInput.UpdateGameStates，点击穿透防护未启用。");
+                        LogToolboxWarning("找不到 VFInput.UpdateGameStates，点击穿透防护未启用。");
                     }
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogWarning("点击穿透防护挂载失败（不影响其它功能）：" + ex.Message);
+                    LogToolboxWarning("点击穿透防护挂载失败（不影响其它功能）：" + ex.Message);
                 }
 
                 // —— 合并版新增功能：无碰撞摆放 / 隐藏建筑模型 ——
@@ -365,102 +374,102 @@ namespace DSPBlueprintOffset
                         try
                         {
                             _harmony.PatchAll(typeof(CosmicMsgGuideFeature.Patch_StarmapAlwaysShow));
-                            Logger.LogInfo("宇宙讯息引导：星图常亮补丁已挂载（DoodadManager.IsDoodadObjVisibleInStarmap 后置放行，仅 cosmicMsgProtoId>0 且引导完成后生效，cfg 可关）。");
+                            LogToolbox("宇宙讯息引导：星图常亮补丁已挂载（DoodadManager.IsDoodadObjVisibleInStarmap 后置放行，仅 cosmicMsgProtoId>0 且引导完成后生效，cfg 可关）。");
                         }
                         catch (Exception exCmg)
                         {
-                            Logger.LogWarning("宇宙讯息引导：星图常亮补丁挂载失败：" + exCmg);
+                            LogToolboxWarning("宇宙讯息引导：星图常亮补丁挂载失败：" + exCmg);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(InvincibleFeature.Patch_Invincible));
-                            Logger.LogInfo("无敌开关：建筑无敌补丁已挂载（SkillSystem 四入口前置，仅拦 Entity 目标；机甲无敌走原生 invincibleTicks 无补丁）。");
+                            LogToolbox("无敌开关：建筑无敌补丁已挂载（SkillSystem 四入口前置，仅拦 Entity 目标；机甲无敌走原生 invincibleTicks 无补丁）。");
                         }
                         catch (Exception exInv)
                         {
-                            Logger.LogWarning("无敌开关：建筑无敌补丁挂载失败：" + exInv);
+                            LogToolboxWarning("无敌开关：建筑无敌补丁挂载失败：" + exInv);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_TickSkillNreGuard));
-                            Logger.LogInfo("原版崩溃修复：TickSkillLogic 判空补丁已挂载（IL_1992 空引用，原 DSPFixTickSkillNRE 0.1.1 并入）。");
+                            LogToolbox("原版崩溃修复：TickSkillLogic 判空补丁已挂载（IL_1992 空引用，原 DSPFixTickSkillNRE 0.1.1 并入）。");
                         }
                         catch (Exception exTsk)
                         {
-                            Logger.LogWarning("原版崩溃修复：TickSkillLogic 判空补丁挂载失败：" + exTsk);
+                            LogToolboxWarning("原版崩溃修复：TickSkillLogic 判空补丁挂载失败：" + exTsk);
                         }
                     }
                     AbnormalityGuard.Init(_pluginConfig);        // 屏蔽官方异常统计检查（隐藏功能，cfg 屏蔽异常检查/Enabled）
                     DispenserNreShield.TryInstall(_harmony, _pluginConfig);   // 补货器空引用护盾（SampleAndHoldSim×Nebula 组合兜底，3.6.19）
                     NebulaWreckageRespawnShield.TryInstall(_harmony, _pluginConfig);   // Nebula 死亡重生空引用护盾（Nebula 0.9.x 重生 prefix 不判空兜底，3.6.20）
-                    Logger.LogInfo("BuildFeatures：配置绑定完成（无碰撞摆放快捷键=" + BuildFeatures.GetHotkeyText(0) +
+                    LogToolbox("BuildFeatures：配置绑定完成（无碰撞摆放快捷键=" + BuildFeatures.GetHotkeyText(0) +
                                    "，隐藏建筑模型快捷键=" + BuildFeatures.GetHotkeyText(1) + "）。");
                     if (_harmony != null)
                     {
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_BuildFeatureNoCollide));
-                            Logger.LogInfo("BuildFeatures：无碰撞摆放补丁已挂载（5 个建造工具的 CheckBuildConditions 后置；2.20.1 起蓝图粘贴不再前置短路，物流运输站相隔太近判定保留）。");
+                            LogToolbox("BuildFeatures：无碰撞摆放补丁已挂载（5 个建造工具的 CheckBuildConditions 后置；2.20.1 起蓝图粘贴不再前置短路，物流运输站相隔太近判定保留）。");
                         }
                         catch (Exception ex1)
                         {
-                            Logger.LogWarning("BuildFeatures：无碰撞摆放补丁挂载失败：" + ex1);
+                            LogToolboxWarning("BuildFeatures：无碰撞摆放补丁挂载失败：" + ex1);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_BuildFeatureHideBuildings));
-                            Logger.LogInfo("BuildFeatures：隐藏建筑模型补丁已挂载（ObjectRenderer/InserterRenderer/LabRenderer/DynamicRenderer/VegeRenderer Render 前置）。");
+                            LogToolbox("BuildFeatures：隐藏建筑模型补丁已挂载（ObjectRenderer/InserterRenderer/LabRenderer/DynamicRenderer/VegeRenderer Render 前置）。");
                         }
                         catch (Exception exHide)
                         {
-                            Logger.LogWarning("BuildFeatures：隐藏建筑模型补丁挂载失败：" + exHide);
+                            LogToolboxWarning("BuildFeatures：隐藏建筑模型补丁挂载失败：" + exHide);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_HideBuildingsUnpickable));
-                            Logger.LogInfo("BuildFeatures：隐藏对象不可选定补丁已挂载（RaycastLogic.GameTick 转译器，隐藏的建筑/爪子不再被拾取）。");
+                            LogToolbox("BuildFeatures：隐藏对象不可选定补丁已挂载（RaycastLogic.GameTick 转译器，隐藏的建筑/爪子不再被拾取）。");
                         }
                         catch (Exception exUnpick)
                         {
-                            Logger.LogWarning("BuildFeatures：隐藏对象不可选定补丁挂载失败：" + exUnpick);
+                            LogToolboxWarning("BuildFeatures：隐藏对象不可选定补丁挂载失败：" + exUnpick);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_BeltKeepHeight));
-                            Logger.LogInfo("BuildFeatures：保持传送带高度补丁已挂载（BuildTool_Path.DeterminePreviews 后置）。");
+                            LogToolbox("BuildFeatures：保持传送带高度补丁已挂载（BuildTool_Path.DeterminePreviews 后置）。");
                         }
                         catch (Exception ex3)
                         {
-                            Logger.LogWarning("BuildFeatures：保持传送带高度补丁挂载失败：" + ex3);
+                            LogToolboxWarning("BuildFeatures：保持传送带高度补丁挂载失败：" + ex3);
                         }
 
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_BeltHeightAltitude));
                             _harmony.PatchAll(typeof(Patch_BeltHeightEscGuard));
-                            Logger.LogInfo("BuildFeatures：传送带定高补丁已挂载（BuildTool_Path.DeterminePreviews 后置 + EscLogic 前置）。");
+                            LogToolbox("BuildFeatures：传送带定高补丁已挂载（BuildTool_Path.DeterminePreviews 后置 + EscLogic 前置）。");
                         }
                         catch (Exception exBH)
                         {
-                            Logger.LogWarning("BuildFeatures：传送带定高补丁挂载失败：" + exBH);
+                            LogToolboxWarning("BuildFeatures：传送带定高补丁挂载失败：" + exBH);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_InserterAdvance));
-                            Logger.LogInfo("BuildFeatures：分拣器伸入补丁已挂载（BuildTool_Inserter.DeterminePreviews 后置；连接建筑时按住快捷键使爪子整体向建筑滑入）。");
+                            LogToolbox("BuildFeatures：分拣器伸入补丁已挂载（BuildTool_Inserter.DeterminePreviews 后置；连接建筑时按住快捷键使爪子整体向建筑滑入）。");
                         }
                         catch (Exception exIB2)
                         {
-                            Logger.LogWarning("BuildFeatures：分拣器伸入补丁挂载失败：" + exIB2);
+                            LogToolboxWarning("BuildFeatures：分拣器伸入补丁挂载失败：" + exIB2);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_InserterPasteFix));
-                            Logger.LogInfo("BuildFeatures：分拣器蓝图粘贴修正补丁已挂载（双端缩进的分拣器粘贴被判“太近”时，两端还原到匹配端口槽位）。");
+                            LogToolbox("BuildFeatures：分拣器蓝图粘贴修正补丁已挂载（双端缩进的分拣器粘贴被判“太近”时，两端还原到匹配端口槽位）。");
                         }
                         catch (Exception exIPF)
                         {
-                            Logger.LogWarning("BuildFeatures：分拣器蓝图粘贴修正补丁挂载失败：" + exIPF);
+                            LogToolboxWarning("BuildFeatures：分拣器蓝图粘贴修正补丁挂载失败：" + exIPF);
                         }
                         try
                         {
@@ -471,11 +480,11 @@ namespace DSPBlueprintOffset
                             _harmony.PatchAll(typeof(Patch_InstantBuildCargoAlterPath));
                             _harmony.PatchAll(typeof(Patch_InstantBuildCargoRefreshUV));
                             _harmony.PatchAll(typeof(Patch_InstantBuildCargoRefreshBatches));
-                            Logger.LogInfo("BuildFeatures：建造秒完成补丁已挂载（GameTick 前置分片扫描 + CreatePrebuilds/NotifyFactoryLoaded 后置 + CargoTraffic 渲染合批）。");
+                            LogToolbox("BuildFeatures：建造秒完成补丁已挂载（GameTick 前置分片扫描 + CreatePrebuilds/NotifyFactoryLoaded 后置 + CargoTraffic 渲染合批）。");
                         }
                         catch (Exception exIBF)
                         {
-                            Logger.LogWarning("BuildFeatures：建造秒完成补丁挂载失败：" + exIBF);
+                            LogToolboxWarning("BuildFeatures：建造秒完成补丁挂载失败：" + exIBF);
                         }
                         try
                         {
@@ -483,7 +492,7 @@ namespace DSPBlueprintOffset
                         }
                         catch (Exception exVein)
                         {
-                            Logger.LogWarning("BuildFeatures：一键填埋矿脉挂载失败（不影响其它功能）：" + exVein);
+                            LogToolboxWarning("BuildFeatures：一键填埋矿脉挂载失败（不影响其它功能）：" + exVein);
                         }
                         try
                         {
@@ -493,7 +502,7 @@ namespace DSPBlueprintOffset
                         }
                         catch (Exception exAR)
                         {
-                            Logger.LogWarning("自动航路：补丁挂载失败（不影响其它功能）：" + exAR);
+                            LogToolboxWarning("自动航路：补丁挂载失败（不影响其它功能）：" + exAR);
                         }
                         try
                         {
@@ -508,66 +517,66 @@ namespace DSPBlueprintOffset
                             // 注：1.7.23 起不再挂载 Patch_HideHoverOutline（悬停虚影抑制）——
                             // 该补丁会连悬停轮廓一起抑制，导致被隐藏的建筑完全无法选定；
                             // 现在隐藏模型后悬停仍显示白色轮廓，可正常选中、打开与拆除。
-                            Logger.LogInfo("BuildFeatures：建造师模式补丁已挂载（UseHandItems 免扣修正 + 背包数量接管(两重载) + 合并背包查询接管 + 玩家背包免拿 TakeTailItems/TakeItem + 摆放预览材料位清除(tmpPackage) + 建造栏数量 UI 覆盖）。DeliverySlotsTweaks 兼容补丁由 BuildFeatures 延迟挂载。");
+                            LogToolbox("BuildFeatures：建造师模式补丁已挂载（UseHandItems 免扣修正 + 背包数量接管(两重载) + 合并背包查询接管 + 玩家背包免拿 TakeTailItems/TakeItem + 摆放预览材料位清除(tmpPackage) + 建造栏数量 UI 覆盖）。DeliverySlotsTweaks 兼容补丁由 BuildFeatures 延迟挂载。");
                         }
                         catch (Exception ex4)
                         {
-                            Logger.LogWarning("BuildFeatures：建造类补丁挂载失败：" + ex4);
+                            LogToolboxWarning("BuildFeatures：建造类补丁挂载失败：" + ex4);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(Patch_VegeRendererAddInstGuard));
-                            Logger.LogInfo("BuildFeatures：VegeRenderer.AddInst 防护补丁已挂载（activeFactory 为空时跳过，修复联机地形还原 NRE）。");
+                            LogToolbox("BuildFeatures：VegeRenderer.AddInst 防护补丁已挂载（activeFactory 为空时跳过，修复联机地形还原 NRE）。");
                         }
                         catch (Exception ex5)
                         {
-                            Logger.LogWarning("BuildFeatures：VegeRenderer.AddInst 防护补丁挂载失败：" + ex5);
+                            LogToolboxWarning("BuildFeatures：VegeRenderer.AddInst 防护补丁挂载失败：" + ex5);
                         }
                         try
                         {
                             if (!HideSurfaceFeature.Asleep)
                             {
                                 _harmony.PatchAll(typeof(HideSurfaceFeature.Patch_HideSurfaceXray));
-                                Logger.LogInfo("HideSurfaceFeature：星球透视拾取射线补丁已挂载（透视时 RaycastLogic.GameTick 射线 480 → 6000）。");
+                                LogToolbox("HideSurfaceFeature：星球透视拾取射线补丁已挂载（透视时 RaycastLogic.GameTick 射线 480 → 6000）。");
                             }
                             else
                             {
-                                Logger.LogInfo("HideSurfaceFeature：检测到独立版 DSPHideSurface，拾取射线补丁跳过挂载（避免双重转译）。");
+                                LogToolbox("HideSurfaceFeature：检测到独立版 DSPHideSurface，拾取射线补丁跳过挂载（避免双重转译）。");
                             }
                         }
                         catch (Exception exHS)
                         {
-                            Logger.LogWarning("HideSurfaceFeature：星球透视拾取射线补丁挂载失败：" + exHS);
+                            LogToolboxWarning("HideSurfaceFeature：星球透视拾取射线补丁挂载失败：" + exHS);
                         }
                         try
                         {
                             if (!FilterDemolishFeature.Asleep)
                             {
                                 _harmony.PatchAll(typeof(FdPatches));
-                                Logger.LogInfo("FilterDemolishFeature：筛选删除补丁已挂载（UIBuildMenu._OnUpdate/UpdateUXPanel/_OnClose 三个后置——拆除模式漏斗按钮显隐 + 面板关闭收窗）。");
+                                LogToolbox("FilterDemolishFeature：筛选删除补丁已挂载（UIBuildMenu._OnUpdate/UpdateUXPanel/_OnClose 三个后置——拆除模式漏斗按钮显隐 + 面板关闭收窗）。");
                             }
                             else
                             {
-                                Logger.LogInfo("FilterDemolishFeature：检测到独立版 FilterDemolish，筛选删除补丁跳过挂载（避免双重按钮/双窗口）。");
+                                LogToolbox("FilterDemolishFeature：检测到独立版 FilterDemolish，筛选删除补丁跳过挂载（避免双重按钮/双窗口）。");
                             }
                         }
                         catch (Exception exFD)
                         {
-                            Logger.LogWarning("FilterDemolishFeature：筛选删除补丁挂载失败：" + exFD);
+                            LogToolboxWarning("FilterDemolishFeature：筛选删除补丁挂载失败：" + exFD);
                         }
                         try
                         {
                             _harmony.PatchAll(typeof(AbnormalityGuard));
-                            Logger.LogInfo("AbnormalityGuard：官方异常统计屏蔽补丁已挂载（TriggerAbnormality 前缀拦截 + 存档加载后清空已有异常记录）。");
+                            LogToolbox("AbnormalityGuard：官方异常统计屏蔽补丁已挂载（TriggerAbnormality 前缀拦截 + 存档加载后清空已有异常记录）。");
                         }
                         catch (Exception exAG)
                         {
-                            Logger.LogWarning("AbnormalityGuard：异常统计屏蔽补丁挂载失败：" + exAG);
+                            LogToolboxWarning("AbnormalityGuard：异常统计屏蔽补丁挂载失败：" + exAG);
                         }
                     }
                     else
                     {
-                        Logger.LogWarning("BuildFeatures：Harmony 实例为空，两组补丁未挂载（快捷键气泡仍可用）。");
+                        LogToolboxWarning("BuildFeatures：Harmony 实例为空，两组补丁未挂载（快捷键气泡仍可用）。");
                     }
                 }
                 catch (Exception exBF)
@@ -581,24 +590,24 @@ namespace DSPBlueprintOffset
                 try
                 {
                     BPTropicFree.TropicFreeFeature.Init();
-                    Logger.LogInfo("TropicFree：配置绑定完成（开关快捷键=" + BPTropicFree.TropicFreeFeature.GetToggleHotkeyText() +
+                    LogToolbox("TropicFree：配置绑定完成（开关快捷键=" + BPTropicFree.TropicFreeFeature.GetToggleHotkeyText() +
                                    "，当前" + (BPTropicFree.TropicFreeFeature.Enabled ? "开启" : "关闭") +
                                    "；无视回归线=" + (BPTropicFree.TropicFreeFeature.IgnoreLimits ? "开" : "关") +
                                    "，锁死蓝图大小=" + (BPTropicFree.TropicFreeFeature.UniformGrid ? "开" : "关") + "）。");
                     if (_harmony != null)
                     {
                         _harmony.PatchAll(typeof(BPTropicFree.TropicFreePatch));
-                        Logger.LogInfo("TropicFree：蓝图回归线自由摆放补丁已挂载（BlueprintUtils.SnapTropic 前置跳过吸附 +" +
+                        LogToolbox("TropicFree：蓝图回归线自由摆放补丁已挂载（BlueprintUtils.SnapTropic 前置跳过吸附 +" +
                                        " RefreshBuildPreview 后置刚性重摆/放行 45~48 判定）。");
                     }
                     else
                     {
-                        Logger.LogWarning("TropicFree：Harmony 实例为空，补丁未挂载（快捷键仍可用）。");
+                        LogToolboxWarning("TropicFree：Harmony 实例为空，补丁未挂载（快捷键仍可用）。");
                     }
                 }
                 catch (Exception exTF)
                 {
-                    Logger.LogWarning("TropicFree：蓝图回归线自由摆放初始化失败（不影响其它功能）：" + exTF);
+                    LogToolboxWarning("TropicFree：蓝图回归线自由摆放初始化失败（不影响其它功能）：" + exTF);
                 }
 
                 // 界面缩放：不用 AcceptableValueRange，避免 BepInEx 往 cfg 里写 “# Acceptable values:”
@@ -623,14 +632,6 @@ namespace DSPBlueprintOffset
                     false,
                     "false（默认）= 窗口大小锁定，只由“界面缩放 / 界面高度”决定；true = 可以用鼠标拖窗口右下角自由调整大小。");
 
-                // 日志开关（默认关）：关掉后工具箱不再往 BepInEx/LogOutput.log 写 Info/Warning 日志，
-                // Error（初始化失败等致命问题）不受影响，仍然会写。改 cfg 后重进游戏生效。
-                CfgEnableLog = _pluginConfig.Bind(
-                    UiSection,
-                    "写日志",
-                    false,
-                    "false（默认）= 工具箱不写日志（LogOutput.log 保持干净）；true = 恢复写 Info/Warning 日志（排障时打开）。");
-
                 // 整行自动变换：把每档“目标宽度”绑到 cfg（键名如 目标宽度_1_50_球），cfg 可覆盖默认参考宽度
                 // （IL 恢复；6.0.0 改为 float，支持 4 位小数）
                 string[] codes = new string[] { "1_50", "1_40", "1_20", "1_10", "1_8" };
@@ -646,7 +647,7 @@ namespace DSPBlueprintOffset
                     }
                     catch (Exception ex)
                     {
-                        Logger.LogWarning("目标宽度配置绑定失败：" + ex.Message);
+                        LogToolboxWarning("目标宽度配置绑定失败：" + ex.Message);
                     }
                 }
 
@@ -661,7 +662,7 @@ namespace DSPBlueprintOffset
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogWarning("自动变换校准配置绑定失败：" + ex.Message);
+                    LogToolboxWarning("自动变换校准配置绑定失败：" + ex.Message);
                 }
 
                 // 自动变换锚点（6.0.0 新增）：最左 / 最右
@@ -675,7 +676,7 @@ namespace DSPBlueprintOffset
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogWarning("自动变换锚点配置绑定失败：" + ex.Message);
+                    LogToolboxWarning("自动变换锚点配置绑定失败：" + ex.Message);
                 }
 
                 // 自动变换阶梯行数（6.0.0 新增）
@@ -689,7 +690,7 @@ namespace DSPBlueprintOffset
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogWarning("自动变换阶梯配置绑定失败：" + ex.Message);
+                    LogToolboxWarning("自动变换阶梯配置绑定失败：" + ex.Message);
                 }
 
                 // 纬度带选档与逐行球面修正开关（6.0.0 新增）
@@ -701,7 +702,7 @@ namespace DSPBlueprintOffset
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogWarning("自动变换纬度配置绑定失败：" + ex.Message);
+                    LogToolboxWarning("自动变换纬度配置绑定失败：" + ex.Message);
                 }
 
                 _autoAnchorRight = AutoAnchorRight != null && AutoAnchorRight.Value;
@@ -723,13 +724,13 @@ namespace DSPBlueprintOffset
                     _uiHeightEntry.Value = DefaultWindowHeight;
                     SaveQuiet();
                     ApplyUiSettings();
-                    Logger.LogInfo(string.Format(
+                    LogToolbox(string.Format(
                         CultureInfo.InvariantCulture,
                         "界面高度已从旧默认值更新为新默认 {0:F0}（如需其它值，请在配置文件里改“界面高度”；1 格 ≈ 24 像素）。",
                         DefaultWindowHeight));
                 }
 
-                Logger.LogInfo(string.Format(
+                LogToolbox(string.Format(
                     CultureInfo.InvariantCulture,
                     "{0} v{1}（作者：{2}）已加载，快捷键：{3}；界面缩放：{4:F2}，界面高度：{5:F0}{6}；配置文件：{7}",
                     NAME, VERSION, AUTHOR, _hotkeyText, _uiScale, _uiHeight,
@@ -932,7 +933,7 @@ namespace DSPBlueprintOffset
             }
             catch (Exception ex)
             {
-                Logger.LogWarning("保存配置失败（不影响本次使用）：" + ex.Message);
+                LogToolboxWarning("保存配置失败（不影响本次使用）：" + ex.Message);
             }
         }
 
@@ -957,11 +958,11 @@ namespace DSPBlueprintOffset
             }
             catch (Exception ex)
             {
-                Logger.LogWarning("插件目录无法写入配置（" + ex.Message + "），改用 BepInEx/config。");
+                LogToolboxWarning("插件目录无法写入配置（" + ex.Message + "），改用 BepInEx/config。");
                 path = Path.Combine(Paths.ConfigPath, GUID + ".cfg");
                 // 合并版：fallback 路径同样尝试从旧模组目录迁移玩家已有设置
                 DSPMiaoToolbox.CfgMigrator.RestorePluginCfg(path, NAME + ".cfg");
-                try { return new ConfigFile(path, true); } catch (Exception ex2) { Logger.LogWarning("BepInEx/config 也无法写入（" + ex2.Message + "），本次以默认值运行。"); throw; }
+                try { return new ConfigFile(path, true); } catch (Exception ex2) { LogToolboxWarning("BepInEx/config 也无法写入（" + ex2.Message + "），本次以默认值运行。"); throw; }
             }
         }
 
@@ -1002,7 +1003,7 @@ namespace DSPBlueprintOffset
             }
             catch (Exception ex)
             {
-                Logger.LogWarning("创建配置目录失败：" + ex.Message);
+                LogToolboxWarning("创建配置目录失败：" + ex.Message);
             }
 
             return Path.Combine(dir, NAME + ".cfg");
@@ -1039,7 +1040,7 @@ namespace DSPBlueprintOffset
             }
             catch (Exception ex)
             {
-                Logger.LogWarning("读取旧配置失败：" + ex.Message);
+                LogToolboxWarning("读取旧配置失败：" + ex.Message);
             }
             return fallback;
         }
@@ -1534,7 +1535,7 @@ namespace DSPBlueprintOffset
 
             if (fallback || invalid.Length > 0 || ignoredExtras.Length > 0)
             {
-                Logger.LogWarning(string.Format(
+                LogToolboxWarning(string.Format(
                     CultureInfo.InvariantCulture,
                     "快捷键配置有问题（当前配置值：\"{0}\"）：{1}{2}{3}。实际生效：{4}。键名必须是 UnityEngine.KeyCode 枚举名，" +
                     "例如 LeftAlt + Alpha5、Alpha5 + LeftAlt、LeftControl + F8、None + F9。",

@@ -153,7 +153,9 @@ namespace HoverCoord
             renderer = CreateRenderer();
             renderer.Hide();
 
-            Logger.LogInfo("HoverCoord " + (Info != null && Info.Metadata != null ? Info.Metadata.Version.ToString() : "1.10.11") + " loaded. Author: 妙妙在路上 (抖音@妙妙在路上)");
+            var logGate = DSPBlueprintOffset.BlueprintOffsetPlugin.CfgEnableLog;
+            if (logGate != null && logGate.Value)
+                Logger.LogInfo("HoverCoord " + (Info != null && Info.Metadata != null ? Info.Metadata.Version.ToString() : "1.10.11") + " loaded. Author: 妙妙在路上 (抖音@妙妙在路上)");
         }
 
         private HoverCoordRenderer CreateRenderer()

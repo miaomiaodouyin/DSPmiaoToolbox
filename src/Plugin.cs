@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
@@ -51,10 +51,10 @@ namespace TropicBeltSpacing
             PatchSafe(typeof(PatchForceConnect), "BuildTool_Path.CheckBuildConditions (强制连接/无视太近)");
             Compat.Install(HarmonyInstance);
 
-            Logger.LogInfo(Name + " " + Version + " 已加载 / loaded.");
-            Logger.LogInfo("  开关快捷键 / toggle hotkey = " + ModConfig.ToggleHotKey.Value +
+            LogInfo(Name + " " + Version + " 已加载 / loaded.");
+            LogInfo("  开关快捷键 / toggle hotkey = " + ModConfig.ToggleHotKey.Value +
                            "   (默认 F9；本模组没有游戏内 UI，全部设置都在 BepInEx\\config\\TropicBeltSpacing.cfg)");
-            Logger.LogInfo("  当前状态 / spacing = " + (ModConfig.EnableSpacing.Value ? "开启（省料间距）" : "关闭（原版间距）"));
+            LogInfo("  当前状态 / spacing = " + (ModConfig.EnableSpacing.Value ? "开启（省料间距）" : "关闭（原版间距）"));
         }
 
         private void PatchSafe(Type patchType, string label)
@@ -62,7 +62,7 @@ namespace TropicBeltSpacing
             try
             {
                 HarmonyInstance.PatchAll(patchType);
-                Logger.LogInfo("  补丁成功 / patch OK: " + label);
+                LogInfo("  补丁成功 / patch OK: " + label);
             }
             catch (Exception e)
             {
@@ -128,7 +128,7 @@ namespace TropicBeltSpacing
                 try { UIRealtimeTip.Popup(msg, true, 0); }
                 catch { }
 
-                Logger.LogInfo("[TropicBeltSpacing] " + msg);
+                LogInfo("[TropicBeltSpacing] " + msg);
             }
             catch (Exception e)
             {
@@ -153,9 +153,11 @@ namespace TropicBeltSpacing
             }
         }
 
-        /// <summary>其它类里输出日志用（BaseUnityPlugin.Logger 是 protected）。</summary>
+        /// <summary>其它类里输出日志用（BaseUnityPlugin.Logger 是 protected）。正式版默认不写（走工具箱「写日志」闸门）。</summary>
         internal static void LogInfo(string message)
         {
+            var gate = DSPBlueprintOffset.BlueprintOffsetPlugin.CfgEnableLog;
+            if (gate == null || !gate.Value) { return; }   // 默认不写日志（cfg 可开）
             if (Instance != null)
             {
                 Instance.Logger.LogInfo(message);

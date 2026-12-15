@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -175,7 +175,7 @@ namespace DSPBPColliderSnap
                 {
                     _harmony.Patch(target, postfix: new HarmonyMethod(
                         AccessTools.Method(typeof(BPColliderSnapPlugin), nameof(DetermineDragDots_Postfix))));
-                    Log.LogInfo("已挂载补丁：BuildTool_BlueprintPaste.DetermineDragDots（拖拽落点重排）。");
+                    DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("已挂载补丁：BuildTool_BlueprintPaste.DetermineDragDots（拖拽落点重排）。");
                 }
                 else
                 {
@@ -186,7 +186,7 @@ namespace DSPBPColliderSnap
                 {
                     _harmony.Patch(target2, postfix: new HarmonyMethod(
                         AccessTools.Method(typeof(BPColliderSnapPlugin), nameof(DeterminePreviewsPrestage_Postfix))));
-                    Log.LogInfo("已挂载补丁：BuildTool_BlueprintPaste.DeterminePreviewsPrestage（实摆位置验证）。");
+                    DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("已挂载补丁：BuildTool_BlueprintPaste.DeterminePreviewsPrestage（实摆位置验证）。");
                 }
             }
             catch (Exception ex)
@@ -194,7 +194,7 @@ namespace DSPBPColliderSnap
                 Log.LogError("初始化失败：" + ex);
             }
 
-            Log.LogInfo(string.Format(CultureInfo.InvariantCulture,
+            DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox(string.Format(CultureInfo.InvariantCulture,
                 "{0} v{1} 已加载（默认关闭，进游戏按 {2} 开启）。快捷键：{2}；配置文件：{3}",
                 NAME, VERSION, _hotkeyText, _cfgPath));
         }
@@ -222,7 +222,7 @@ namespace DSPBPColliderSnap
                         "蓝图碰撞盒对齐 v" + VERSION + " 已" + (_enableSnap.Value ? "开启" : "关闭"),
                         "BP collider snap v" + VERSION + " turned " + (_enableSnap.Value ? "ON" : "OFF"));
                     Tip(msg);
-                    Log.LogInfo(msg);
+                    DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox(msg);
                 }
             }
             catch
@@ -263,7 +263,7 @@ namespace DSPBPColliderSnap
             }
             catch (Exception ex)
             {
-                Log.LogWarning("插件目录无法写入配置（" + ex.Message + "），改用 BepInEx/config。");
+                DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolboxWarning("插件目录无法写入配置（" + ex.Message + "），改用 BepInEx/config。");
                 path = Path.Combine(Paths.ConfigPath, GUID + ".cfg");
                 return new ConfigFile(path, true);
             }
@@ -413,7 +413,7 @@ namespace DSPBPColliderSnap
                     "蓝图碰撞盒对齐 v" + VERSION + " 已" + (value ? "开启" : "关闭"),
                     "BP collider snap v" + VERSION + " turned " + (value ? "ON" : "OFF"));
                 Tip(msg);
-                Log.LogInfo(msg);
+                DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox(msg);
             }
             catch { }
         }
@@ -512,7 +512,7 @@ namespace DSPBPColliderSnap
             }
             catch (Exception ex)
             {
-                if (Log != null) Log.LogWarning("拖拽落点对齐失败（已退回原版行为）：" + ex.Message);
+                if (Log != null) DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolboxWarning("拖拽落点对齐失败（已退回原版行为）：" + ex.Message);
             }
         }
 
@@ -1045,7 +1045,7 @@ namespace DSPBPColliderSnap
             {
                 _lastMagnetAxis = -1;
                 if (MagnetLogDue())
-                    Log.LogInfo("[磁吸] 本帧无候选（附近实体 0 个满足重叠/半径条件）");
+                    DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[磁吸] 本帧无候选（附近实体 0 个满足重叠/半径条件）");
                 return;
             }
 
@@ -1177,13 +1177,13 @@ namespace DSPBPColliderSnap
             {
                 _lastMagnetAxis = -1;
                 if (MagnetLogDue())
-                    Log.LogInfo("[磁吸] 本帧无候选（附近实体 0 个满足重叠/半径条件）");
+                    DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[磁吸] 本帧无候选（附近实体 0 个满足重叠/半径条件）");
                 return;
             }
             _lastMagnetAxis = bestAxis;
 
             if (MagnetLogDue())
-                Log.LogInfo(string.Format(CultureInfo.InvariantCulture,
+                DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox(string.Format(CultureInfo.InvariantCulture,
                     "[磁吸] 平移 东 {0:F3} m / 北 {1:F3} m（贴边轴={2}，经/纬度区间对齐）",
                     bestDLng * metersPerLng, bestDLat * planetRadius, bestAxis == 0 ? "东西" : "南北"));
 
@@ -1425,11 +1425,11 @@ namespace DSPBPColliderSnap
                     "极限拷贝步距（逐楼两两约束，0 间距、不含配置间距）：东西向 {0:F4} m / 南北向 {1:F4} m{2}",
                     chainLng * radius * Mathf.Max(Mathf.Abs(Mathf.Cos(lat0)), 1e-4f),
                     chainLat * radius, Environment.NewLine);
-                Log.LogInfo(sb.ToString());
+                DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox(sb.ToString());
             }
             catch (Exception ex)
             {
-                Log.LogWarning("输出碰撞盒核实数据失败：" + ex.Message);
+                DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolboxWarning("输出碰撞盒核实数据失败：" + ex.Message);
             }
         }
 
@@ -1573,11 +1573,11 @@ namespace DSPBPColliderSnap
                     "加间距 {2:F3} + 冗余(东西 {3:F4} / 南北 {4:F4}) 后实际步距 东西 {5:F4} / 南北 {6:F4} m{7}",
                     chainStrideE, chainStrideN, gapLog, redLog, redLogN,
                     chainStrideE + gapLog + redLog, chainStrideN + gapLog + redLogN, Environment.NewLine);
-                Log.LogInfo(sb.ToString());
+                DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox(sb.ToString());
             }
             catch (Exception ex)
             {
-                Log.LogWarning("实摆验证输出失败：" + ex.Message);
+                DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolboxWarning("实摆验证输出失败：" + ex.Message);
             }
         }
     }
