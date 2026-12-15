@@ -614,6 +614,7 @@ namespace DSPBlueprintOffset
             var nets = new HashSet<int>();
             int total = 0, isolated = 0, tesla = 0, sub = 0, other = 0;
             var netSize = new Dictionary<int, int>();
+            var netPos = new Dictionary<int, Vector3>();
             if (ps != null && ps.nodePool != null)
             {
                 for (int i = 1; i < ps.nodeCursor && i < ps.nodePool.Length; i++)
@@ -629,14 +630,16 @@ namespace DSPBlueprintOffset
                     if (nd.networkId == 0) { isolated++; continue; }
                     nets.Add(nd.networkId);
                     int c; netSize.TryGetValue(nd.networkId, out c); netSize[nd.networkId] = c + 1;
+                    if (!netPos.ContainsKey(nd.networkId)) netPos[nd.networkId] = f.entityPool[eid].pos;
                 }
             }
             var sizes = new List<string>();
-            foreach (var kv in netSize) sizes.Add(kv.Key + ":" + kv.Value);
+            string smallPos = "";
+            foreach (var kv in netSize) { sizes.Add(kv.Key + ":" + kv.Value); if (kv.Value <= 1) smallPos += netPos[kv.Key].ToString("F1") + ";"; }
             return "{\"status\":\"ok\",\"builtPower\":" + built +
                    ",\"powerNodes\":" + total + ",\"tesla\":" + tesla + ",\"substation\":" + sub + ",\"other\":" + other +
                    ",\"networks\":" + nets.Count + ",\"isolated\":" + isolated +
-                   ",\"netSizes\":\"" + string.Join(",", sizes.ToArray()) + "\"}";
+                   ",\"netSizes\":\"" + string.Join(",", sizes.ToArray()) + "\",\"smallNetPos\":\"" + smallPos + "\"}";
         }
 
         private static bool IsPowerProto(int proto)
@@ -652,6 +655,116 @@ namespace DSPBlueprintOffset
         {
             PowerGridKit.MarginOverride = marginMilli > 0 ? marginMilli / 1000f : 0f;
             return "{\"status\":\"ok\",\"marginOverride\":" + PowerGridKit.MarginOverride.ToString("0.###") + "}";
+        }
+
+        /// <summary>4.4.8 诊断：扫描已建成实体两两 buildCollider 世界 OBB 相交，报告模型碰撞对。
+        /// 用于核实「摆完+建成后是否有穿模」。只统计不同实体间的重叠（同一实体多碰撞盒不算）。</summary>
+        public static string CollisionScan()
+        {
+            PlanetFactory f = F();
+            if (f == null) return NoSave();
+            var boxes = new List<GmpBox>();
+            var owner = new List<int>();
+            var proto = new List<int>();
+            int entCount = 0;
+            for (int e = 1; e < f.entityCursor && e < f.entityPool.Length; e++)
+            {
+                var ed = f.entityPool[e];
+                if (ed.id != e || ed.protoId <= 0) continue;
+                var item = LDB.items.Select(ed.protoId);
+                if (item == null) continue;
+                var desc = item.prefabDesc;
+                if (desc == null || desc.buildColliders == null || desc.buildColliders.Length == 0) continue;
+                entCount++;
+                Pose pose = new Pose(ed.pos, ed.rot);
+                for (int c = 0; c < desc.buildColliders.Length; c++)
+                {
+                    boxes.Add(GmpBox.FromColliderData(desc.buildColliders[c]).BindToPose(pose));
+                    owner.Add(e); proto.Add(ed.protoId);
+                }
+            }
+            var seen = new HashSet<string>();
+            var pairs = new List<string>();
+            var realPairs = new List<string>();
+            int colliding = 0;
+            int powerCollisions = 0;   // 涉及电力节点(2201/2212)的穿模——电网工程真正该清零的指标
+            int connectedOverlaps = 0; // 相连建筑接口处搭接（蓝图设计，良性）
+            int realCollisions = 0;    // 不相连却相交——真穿模
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                for (int j = i + 1; j < boxes.Count; j++)
+                {
+                    if (owner[i] == owner[j]) continue;
+                    if (!GmpGeometry.ObbObb(boxes[i], boxes[j])) continue;
+                    int a = Math.Min(owner[i], owner[j]), b = Math.Max(owner[i], owner[j]);
+                    string key = a + "-" + b;
+                    if (!seen.Add(key)) continue;
+                    colliding++;
+                    bool powerInvolved = proto[i] == 2201 || proto[i] == 2212 || proto[j] == 2201 || proto[j] == 2212;
+                    if (powerInvolved) powerCollisions++;
+                    // 相连建筑（带→站接口，含经分拣器/带的 2 跳间接相连）在接口处碰撞体天然搭接，属蓝图设计、非穿模。
+                    bool connected = AreConnected(f, owner[i], owner[j]) || AreConnected2Hop(f, owner[i], owner[j]);
+                    if (connected) connectedOverlaps++;
+                    else
+                    {
+                        realCollisions++;
+                        if (realPairs.Count < 40)
+                        {
+                            Vector3 pa = f.entityPool[a].pos, pb = f.entityPool[b].pos;
+                            realPairs.Add(proto[i] + "#" + a + " x " + proto[j] + "#" + b + " d=" + (pa - pb).magnitude.ToString("0.0"));
+                        }
+                    }
+                    if (pairs.Count < 40 && powerInvolved)
+                    {
+                        Vector3 pa = f.entityPool[a].pos, pb = f.entityPool[b].pos;
+                        pairs.Add(proto[i] + "#" + a + " x " + proto[j] + "#" + b + " d=" + (pa - pb).magnitude.ToString("0.0"));
+                    }
+                }
+            }
+            return "{\"status\":\"ok\",\"entities\":" + entCount + ",\"boxes\":" + boxes.Count +
+                   ",\"collidingPairs\":" + colliding + ",\"powerCollisions\":" + powerCollisions +
+                   ",\"connectedOverlaps\":" + connectedOverlaps + ",\"realCollisions\":" + realCollisions +
+                   ",\"powerPairs\":\"" + string.Join(";", pairs.ToArray()) +
+                   "\",\"realPairs\":\"" + string.Join(";", realPairs.ToArray()) + "\"}";
+        }
+
+        /// <summary>4.4.9 全局后置电网是否已收尾（无挂起请求且无摆放/电网 job 在跑）。测试等它再普查/建成。</summary>
+        public static string GridIdle()
+        {
+            return "{\"idle\":" + (GlobalPowerGrid.IsIdle ? "true" : "false") + "}";
+        }
+
+        public static string GridRepairDiag()
+        {
+            return "{\"diag\":\"" + GiantMinerPlacementJob.LastRepairDiag.Replace("\"", "'") + "\"}";
+        }
+
+        /// <summary>两实体是否经任一插槽直连（ReadObjectConn 双向任一侧命中即算相连）。</summary>
+        private static bool AreConnected(PlanetFactory f, int a, int b)
+        {
+            for (int s = 0; s < 16; s++)
+            {
+                bool o; int other, oslot;
+                f.ReadObjectConn(a, s, out o, out other, out oslot);
+                if (other == b) return true;
+                f.ReadObjectConn(b, s, out o, out other, out oslot);
+                if (other == a) return true;
+            }
+            return false;
+        }
+
+        /// <summary>2 跳间接相连：a→x→b（带→分拣器→站这类印章内部转运）。只读 a 的邻居再查其是否连 b。</summary>
+        private static bool AreConnected2Hop(PlanetFactory f, int a, int b)
+        {
+            for (int s = 0; s < 16; s++)
+            {
+                bool o; int mid, oslot;
+                f.ReadObjectConn(a, s, out o, out mid, out oslot);
+                if (mid > 0 && mid != b && AreConnected(f, mid, b)) return true;
+                f.ReadObjectConn(b, s, out o, out mid, out oslot);
+                if (mid > 0 && mid != a && AreConnected(f, mid, a)) return true;
+            }
+            return false;
         }
 
         /// <summary>4.4.6 诊断：只建成感应塔(2201)虚影、中继配电站(2212)仍留虚影，数感应塔 networkId 分布。

@@ -262,41 +262,60 @@ namespace DSPBlueprintOffset
         /// </summary>
         public static void BuildRelayWalkAnchored(List<Vector3> stationPos, float stationConn, List<ExistingNode> anchors,
             float radius, float relayConn, float margin,
-            out List<Vector3> walk, out List<int> walkRef, out List<Vector3> nodeTable)
+            out List<Vector3> walk, out List<int> walkRef, out List<Vector3> nodeTable, bool rootAnchors = true)
         {
             walk = new List<Vector3>();
             walkRef = new List<int>();
             nodeTable = new List<Vector3>();
             int ns = stationPos != null ? stationPos.Count : 0;
             int na = anchors != null ? anchors.Count : 0;
-            if (ns == 0) return;
+            if (ns == 0 && rootAnchors) return;
             int n = ns + na;
+            if (n < 2) return;
             var pos = new Vector3[n];
             var conn = new float[n];
             for (int i = 0; i < ns; i++) { pos[i] = stationPos[i].normalized; conn[i] = stationConn; nodeTable.Add(stationPos[i]); }
             for (int i = 0; i < na; i++) { pos[ns + i] = anchors[i].pos.normalized; conn[ns + i] = anchors[i].conn; nodeTable.Add(anchors[i].pos); }
             float reach = relayConn * margin;   // 中继↔中继 / 节点↔中继 步长（中继均为配电站）
+            // 4.4.9 多线程预算全部边权：ArcLen 含 acos，O(n²) 属重计算，按行 Parallel.For 并行。
+            // 预算成权重矩阵后 Prim 顺序跑（dist/parent 更新无竞争），结果与串行完全一致。
+            var wmat = new float[n][];
+            for (int i = 0; i < n; i++) wmat[i] = new float[n];
+            System.Threading.Tasks.Parallel.For(0, n, i =>
+            {
+                for (int v = 0; v < n; v++)
+                {
+                    if (i == v) { wmat[i][v] = float.MaxValue; continue; }
+                    float arc = ArcLen(pos[i], pos[v], radius);
+                    float direct = Mathf.Max(conn[i], conn[v]) * margin;
+                    int relays = arc <= direct ? 0 : Mathf.Max(1, Mathf.CeilToInt(arc / reach) - 1);
+                    wmat[i][v] = relays * 100000f + arc;
+                }
+            });
             var inTree = new bool[n];
             var dist = new float[n];
             var parent = new int[n];
             for (int i = 0; i < n; i++) { dist[i] = float.MaxValue; parent[i] = -1; }
-            // 锚点预先入树：既有节点已原生互联，不必再为它们彼此补中继
-            for (int i = ns; i < n; i++) { inTree[i] = true; dist[i] = 0f; }
-            if (na == 0) dist[0] = 0f; // 无锚点：以首个新节点为根
+            // 锚点预先入树：既有节点已原生互联，不必再为它们彼此补中继。
+            // 4.4.9 rootAnchors=false（全局电网）：锚点（如油井感应塔）彼此其实孤立，不能假设已互联，
+            // 全部节点一起进 Prim 生成树，感应塔之间也补中继连成一张网。
+            if (rootAnchors)
+            {
+                for (int i = ns; i < n; i++) { inTree[i] = true; dist[i] = 0f; }
+                if (na == 0) dist[0] = 0f; // 无锚点：以首个新节点为根
+                else
+                {
+                    // 4.4.6 关键修正：锚点已 inTree，Prim 循环不会再处理它们，若不先松弛「锚点→新节点」
+                    // 的边，新节点 dist 永远是 MaxValue、只会彼此相连而从不接到锚点 → 新电网与既有电网
+                    // 各自孤岛。这里先用每个锚点松弛所有新节点，让新节点能直接挂到最近的既有节点上。
+                    for (int a = ns; a < n; a++)
+                        for (int v = 0; v < ns; v++)
+                            if (wmat[a][v] < dist[v]) { dist[v] = wmat[a][v]; parent[v] = a; }
+                }
+            }
             else
             {
-                // 4.4.6 关键修正：锚点已 inTree，Prim 循环不会再处理它们，若不先松弛「锚点→新节点」
-                // 的边，新节点 dist 永远是 MaxValue、只会彼此相连而从不接到锚点 → 新电网与既有电网
-                // 各自孤岛。这里先用每个锚点松弛所有新节点，让新节点能直接挂到最近的既有节点上。
-                for (int a = ns; a < n; a++)
-                    for (int v = 0; v < ns; v++)
-                    {
-                        float arc0 = ArcLen(pos[a], pos[v], radius);
-                        float direct0 = Mathf.Max(conn[a], conn[v]) * margin;
-                        int relays0 = arc0 <= direct0 ? 0 : Mathf.Max(1, Mathf.CeilToInt(arc0 / reach) - 1);
-                        float w0 = relays0 * 100000f + arc0;
-                        if (w0 < dist[v]) { dist[v] = w0; parent[v] = a; }
-                    }
+                dist[0] = 0f; // 全部节点（含锚点）一起生成树，以首节点为根
             }
             for (int k = 0; k < n; k++)
             {
@@ -305,17 +324,11 @@ namespace DSPBlueprintOffset
                 if (u < 0) break;
                 inTree[u] = true;
                 for (int v = 0; v < n; v++)
-                {
-                    if (inTree[v]) continue;
-                    float arc = ArcLen(pos[u], pos[v], radius);
-                    float direct = Mathf.Max(conn[u], conn[v]) * margin; // 原生 max(双方连结距离) 判连
-                    int relays = arc <= direct ? 0 : Mathf.Max(1, Mathf.CeilToInt(arc / reach) - 1);
-                    float w = relays * 100000f + arc;
-                    if (w < dist[v]) { dist[v] = w; parent[v] = u; }
-                }
+                    if (!inTree[v] && wmat[u][v] < dist[v]) { dist[v] = wmat[u][v]; parent[v] = u; }
             }
-            // 只展开「新节点」的树边（锚点已在树里，彼此不补中继）；parent 可为新节点或锚点
-            for (int v = 0; v < ns; v++)
+            // 展开树边补中继：rootAnchors=true 只展开新节点（锚点已互联）；false 展开全部节点（含锚点彼此）。
+            int expandN = rootAnchors ? ns : n;
+            for (int v = 0; v < expandN; v++)
             {
                 if (parent[v] < 0) continue;
                 float arc = ArcLen(pos[parent[v]], pos[v], radius);

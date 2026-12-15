@@ -162,15 +162,25 @@ namespace DSPBlueprintOffset
             { var e = f.entityPool[i]; if (e.id == i && e.protoId == gmId) minerPos.Add(e.pos); }
             for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
             { var pd = f.prebuildPool[i]; if (pd.id == i && !pd.isDestroyed && pd.protoId == gmId) minerPos.Add(pd.pos); }
+            // 4.4.8 覆盖判定计入全部电力节点（配电站2212 coverR≈26.5 + 油井感应塔2201 coverR≈10.5）：
+            // 被感应塔罩住的矿机同样有电，旧口径只数2212会把它误报成 uncovered。
+            var pnodes = PowerGridKit.CollectExistingPowerNodes(f);
+            var uncPos = new List<Vector3>();
             for (int m = 0; m < minerPos.Count; m++)
             {
                 Vector3 mp = minerPos[m];
                 miners++;
-                float best = float.MaxValue;
-                for (int s = 0; s < subs.Count; s++) { float d = (mp - subs[s]).magnitude; if (d < best) best = d; }
-                if (best <= coverR + 0.5f) covered++; else uncovered++;
-                if (best > maxD) maxD = best;
-                if (best < minD) minD = best;
+                float bestAny = float.MaxValue, bestCover = float.MaxValue; bool cov = false;
+                for (int s = 0; s < pnodes.Count; s++)
+                {
+                    float d = (mp - pnodes[s].pos).magnitude;
+                    if (d < bestAny) bestAny = d;
+                    if (d <= pnodes[s].coverR + 0.5f) { cov = true; if (d < bestCover) bestCover = d; }
+                }
+                float reportD = cov ? bestCover : bestAny;
+                if (cov) covered++; else { uncovered++; uncPos.Add(mp); }
+                if (reportD > maxD) maxD = reportD;
+                if (reportD < minD) minD = reportD;
             }
             // 电网连通性：配电站两两弦距≤原生连结距离(53.5)即互联，并查集数连通分量。
             // =1 表示全星球配电站合成一张网（中继链路无断点）；>1 表示有孤立网段。
@@ -193,7 +203,8 @@ namespace DSPBlueprintOffset
                    ",\"gridComponents\":" + components +
                    ",\"stationPlaced\":" + GiantMinerPlacerFeature.LastStationPlaced +
                    ",\"relayPlaced\":" + GiantMinerPlacerFeature.LastRelayPlaced +
-                   ",\"stationSkippedCovered\":" + GiantMinerPlacerFeature.LastStationSkippedCovered + "}";
+                   ",\"stationSkippedCovered\":" + GiantMinerPlacerFeature.LastStationSkippedCovered +
+                   ",\"uncPos\":\"" + (uncPos.Count > 0 ? uncPos[0].ToString("F1") : "") + "\"}";
         }
 
         /// <summary>矿机间距分布诊断：统计两两弦距 ≤2*coverR(可共享一座配电站) 的矿机对数，

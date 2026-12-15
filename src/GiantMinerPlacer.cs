@@ -23,6 +23,8 @@ namespace DSPBlueprintOffset
 
         private static bool _sleep;
         internal static bool Asleep { get { return _sleep; } }
+        // 4.4.9 全局后置电网协调用：是否有摆放/电网 job 在跑。
+        internal static bool IsRunning { get { return _job != null; } }
 
         internal static ConfigEntry<string> ToggleHotkey;
 
@@ -259,12 +261,31 @@ namespace DSPBlueprintOffset
             NormalizeMiningSpeeds(planet); // 每次启动摆放前统一本星球已建成矿机到配置速度（默认 300%）——无条件执行，另配按钮按需修正
             bool gridRelay = station != null && GridRelay != null && GridRelay.Value; // 电网中继依赖配电站先行落地
             _job = new GiantMinerPlacementJob(player, planet, item, station, typeFilter, gridRelay);
+            // 4.4.9 全局后置电网：本 job 只摆矿机，摆完收尾；电网由 GlobalPowerGrid 在全部摆放结束后统一算最少配电站。
+            _job.DeferGrid = true;
+            GlobalPowerGrid.Request();
             ShowTip("[GM] " + DSPBlueprintOffset.L10n.T(
                         "正在规划「" + planet.displayName + "」的大型采矿机布局…",
                         "Planning giant miner layout for \"" + planet.displayName + "\"…") +
                     (typeFilter != null ? DSPBlueprintOffset.L10n.T("（已按矿脉类型筛选）", " (vein types filtered)") : ""));
             BlueprintOffsetPlugin.LogToolbox("开始摆放: planet=" + planet.name + "(" + planet.id + ") item=" + item.ID + " " + item.name +
                                (station != null ? " + 配套卫星配电站 " + station.ID : ""));
+        }
+
+        /// <summary>4.4.9 全局后置电网：不摆矿机，只对全星球既有矿机+油井用电设备做「最少配电站覆盖+中继成网」。
+        /// 由 GlobalPowerGrid 在全部摆放结束后调用；复用 GiantMinerPlacementJob 的 GridOnly 模式。</summary>
+        internal static void StartGridOnly()
+        {
+            var player = GameMain.mainPlayer;
+            var planet = GameMain.localPlanet;
+            if (player == null || planet == null || planet.factory == null) return;
+            if (_job != null) return; // 已有任务在跑，不叠加
+            ItemProto item = GiantMinerResolver.Find();
+            if (item == null) return;
+            ItemProto station = FindStation();
+            if (station == null) { BlueprintOffsetPlugin.LogToolbox("[全局电网] 未找到卫星配电站，跳过"); return; }
+            _job = new GiantMinerPlacementJob(player, planet, item, station, null, true, gridOnly: true);
+            BlueprintOffsetPlugin.LogToolbox("[全局电网] 启动：全星球矿机+油井 → 最少配电站 + 中继成网");
         }
 
         /// <summary>

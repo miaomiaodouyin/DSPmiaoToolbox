@@ -72,6 +72,8 @@ namespace DSPBlueprintOffset
         private List<int> _gridWalkRef;              // 航点所属树边起点感应塔下标（桥面高度基准）
         private int _gridCursor;
         private Phase _phase = Phase.Stamps;
+        // 4.4.9 全局后置电网：true=只盖油井印章即收尾，电网（含感应塔连网）交给 GlobalPowerGrid 统一算。
+        public bool DeferGrid;
 
         public int Placed { get; private set; }
         public int SubstationsPlaced { get; private set; }   // 4.4.3 恒 0（不再每井另摆配电站）
@@ -185,8 +187,10 @@ namespace DSPBlueprintOffset
                 }
                 if (_cursor >= _wellIds.Count)
                 {
+                    // 4.4.9 DeferGrid：印章盖完即收尾，电网（感应塔连网+最少配电站）交给全局后置 GlobalPowerGrid。
+                    if (DeferGrid) { AutoBuildPower(); _phase = Phase.Finished; }
                     // 4.4.3：感应塔已是电网节点，直接进中继阶段（不再每井摆配电站）。
-                    if (_stationItem != null && _teslaPos.Count > 1) { BuildGridWaypoints(); _phase = Phase.Relay; _gridCursor = 0; }
+                    else if (_stationItem != null && _teslaPos.Count > 1) { BuildGridWaypoints(); _phase = Phase.Relay; _gridCursor = 0; }
                     else { if (_stationItem != null) EnsurePlsCoverage(); AutoBuildPower(); _phase = Phase.Finished; }
                 }
             }
@@ -195,10 +199,9 @@ namespace DSPBlueprintOffset
             {
                 while (_gridCursor < _gridWalk.Count && sw.Elapsed.TotalMilliseconds < budgetMs)
                 {
-                    Vector3 wp = _gridWalk[_gridCursor];
-                    float targetR = _teslaPos[_gridWalkRef[_gridCursor]].magnitude;
+                    int idx = _gridCursor;
                     _gridCursor++;
-                    try { if (PlaceSubstationAt(wp, targetR)) RelayPlaced++; }
+                    try { if (PlaceRelayProbe(idx)) RelayPlaced++; }
                     catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井电网中继] 异常: " + ex.Message); }
                 }
                 if (_gridCursor >= _gridWalk.Count) { EnsurePlsCoverage(); AutoBuildPower(); _phase = Phase.Finished; }
@@ -318,6 +321,88 @@ namespace DSPBlueprintOffset
             return false;
         }
 
+        // ===== 4.4.8 防穿模：中继配电站 vs 已有建筑(实体+虚影) 世界 OBB 相交检测 =====
+        // 印章建筑摆下时是虚影，碰撞体未注册进 nearColliderLogic，原生 CheckBuildConditions 拦不住
+        // 「中继压印章/PLS」。必须自己用 buildCollider 世界 OBB 逐一查（同大矿机 TryPlaceStation 的精确防穿模）。
+        private List<GmpBox> _obstacleBoxes;   // 障碍碰撞盒快照（首次用时构建，摆一座中继追加一座）
+
+        private void AppendProtoBoxes(List<GmpBox> list, int protoId, Vector3 pos, Quaternion rot)
+        {
+            var item = LDB.items != null ? LDB.items.Select(protoId) : null;
+            if (item == null) return;
+            var desc = item.prefabDesc;
+            if (desc == null || desc.buildColliders == null) return;
+            Pose pose = new Pose(pos, rot);
+            for (int c = 0; c < desc.buildColliders.Length; c++)
+                list.Add(GmpBox.FromColliderData(desc.buildColliders[c]).BindToPose(pose));
+        }
+
+        private void AppendStationBoxes(List<GmpBox> list, Vector3 pos)
+        {
+            if (_stationDesc == null || _stationDesc.buildColliders == null) return;
+            Pose pose = new Pose(pos, Maths.SphericalRotation(pos.normalized, 0f));
+            for (int c = 0; c < _stationDesc.buildColliders.Length; c++)
+                list.Add(GmpBox.FromColliderData(_stationDesc.buildColliders[c]).BindToPose(pose));
+        }
+
+        private void BuildObstacleBoxes()
+        {
+            _obstacleBoxes = new List<GmpBox>();
+            for (int e = 1; e < _factory.entityCursor && e < _factory.entityPool.Length; e++)
+            {
+                var ed = _factory.entityPool[e];
+                if (ed.id != e || ed.protoId <= 0) continue;
+                AppendProtoBoxes(_obstacleBoxes, ed.protoId, ed.pos, ed.rot);
+            }
+            for (int pb = 1; pb < _factory.prebuildCursor && pb < _factory.prebuildPool.Length; pb++)
+            {
+                var pd = _factory.prebuildPool[pb];
+                if (pd.id != pb || pd.isDestroyed || pd.protoId <= 0) continue;
+                AppendProtoBoxes(_obstacleBoxes, pd.protoId, pd.pos, pd.rot);
+            }
+            for (int i = 0; i < _stationPos.Count; i++) AppendStationBoxes(_obstacleBoxes, _stationPos[i]);
+        }
+
+        /// <summary>候选中继位是否与任何已有建筑/已摆中继穿模。</summary>
+        private bool StationCollides(Vector3 pos)
+        {
+            if (_stationDesc == null || _stationDesc.buildColliders == null) return false;
+            if (_obstacleBoxes == null) BuildObstacleBoxes();
+            Pose pose = new Pose(pos, Maths.SphericalRotation(pos.normalized, 0f));
+            for (int c = 0; c < _stationDesc.buildColliders.Length; c++)
+            {
+                var wb = GmpBox.FromColliderData(_stationDesc.buildColliders[c]).BindToPose(pose);
+                for (int i = 0; i < _obstacleBoxes.Count; i++)
+                    if (GmpGeometry.ObbObb(wb, _obstacleBoxes[i])) return true;
+            }
+            return false;
+        }
+
+        /// <summary>4.4.8：中继航点落地；若穿模被拒，沿垂直航向两侧由近及远探（垂向位移对邻距影响小，
+        /// 保住 MST 连通），最多外探 10m。航点本身不穿模则原位落地。</summary>
+        private bool PlaceRelayProbe(int idx)
+        {
+            Vector3 wp = _gridWalk[idx];
+            float targetR = _teslaPos[_gridWalkRef[idx]].magnitude;
+            if (PlaceSubstationAt(wp, targetR)) return true;
+            Vector3 up = wp.normalized;
+            Vector3 fwd = Vector3.zero;
+            if (idx + 1 < _gridWalk.Count && _gridWalkRef[idx + 1] == _gridWalkRef[idx]) fwd = _gridWalk[idx + 1] - wp;
+            else if (idx > 0 && _gridWalkRef[idx - 1] == _gridWalkRef[idx]) fwd = wp - _gridWalk[idx - 1];
+            fwd -= up * Vector3.Dot(fwd, up);
+            Vector3 side = fwd.sqrMagnitude > 0.01f
+                ? Vector3.Cross(up, fwd.normalized).normalized
+                : Vector3.Cross(up, Vector3.up).normalized;
+            if (side.sqrMagnitude < 0.01f) side = Vector3.Cross(up, Vector3.right).normalized;
+            for (int ring = 1; ring <= 4; ring++)
+            {
+                float dist = ring * 2.5f;
+                if (PlaceSubstationAt((wp + side * dist).normalized * targetR, targetR)) return true;
+                if (PlaceSubstationAt((wp - side * dist).normalized * targetR, targetR)) return true;
+            }
+            return false;
+        }
+
         /// <summary>在给定球面点落地一座卫星配电站（整平到 targetRadius → 扣料 → 虚影）。露出水面才摆。</summary>
         private bool PlaceSubstationAt(Vector3 pos, float targetRadius)
         {
@@ -327,6 +412,7 @@ namespace DSPBlueprintOffset
             Vector3 up = pos.normalized;
             Vector3 p = up * targetRadius;
             if (p.magnitude < _seaLevel) return false;                        // 整平后仍在水下（缺沙土）→ 跳过
+            if (StationCollides(p)) return false;                             // 4.4.8 防穿模：压已有建筑/中继则拒
             Quaternion rot = Maths.SphericalRotation(up, 0f);
             bool haveItem = TakeItem(_stationItem.ID);
             var pre = default(PrebuildData);
@@ -343,6 +429,7 @@ namespace DSPBlueprintOffset
             }
             _stationPos.Add(p);
             _powerPrebuildIds.Add(pid);
+            if (_obstacleBoxes != null) AppendStationBoxes(_obstacleBoxes, p);   // 4.4.8 新中继也算后续障碍
             return true;
         }
 
@@ -436,18 +523,25 @@ namespace DSPBlueprintOffset
                 }
                 away -= up * Vector3.Dot(away, up); // 投影到切平面
                 bool placedOne = false;
-                if (away.sqrMagnitude > 0.01f)
+                // 4.4.8 防穿模：由近及远探（6→22m，仍在配电站覆盖半径 26.5m 内，PLS 仍被罩住），
+                // 优先背离最近感应塔方向（印章建筑聚在井/塔附近，外侧最空旷），再绕切平面 8 向。
+                float[] probeDist = { 6f, 9f, 12f, 15f, 18f, 22f };
+                for (int di = 0; di < probeDist.Length && !placedOne; di++)
                 {
-                    Vector3 cand = p + away.normalized * 6f;
-                    try { if (PlaceSubstationAt(cand, p.magnitude)) { RelayPlaced++; added++; placedOne = true; nodePos.Add(cand.normalized * num); nodeR2.Add(sc2); } }
-                    catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井PLS覆盖] 异常: " + ex.Message); }
-                }
-                for (int k = 0; k < 8 && !placedOne; k++)
-                {
-                    float ang = k * Mathf.PI / 4f;
-                    Vector3 cand = p + (t1 * Mathf.Cos(ang) + t2 * Mathf.Sin(ang)) * 6f;
-                    try { if (PlaceSubstationAt(cand, p.magnitude)) { RelayPlaced++; added++; placedOne = true; nodePos.Add(cand.normalized * num); nodeR2.Add(sc2); } }
-                    catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井PLS覆盖] 异常: " + ex.Message); }
+                    float dist = probeDist[di];
+                    if (away.sqrMagnitude > 0.01f)
+                    {
+                        Vector3 cand = p + away.normalized * dist;
+                        try { if (PlaceSubstationAt(cand, p.magnitude)) { RelayPlaced++; added++; placedOne = true; nodePos.Add(cand.normalized * num); nodeR2.Add(sc2); } }
+                        catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井PLS覆盖] 异常: " + ex.Message); }
+                    }
+                    for (int k = 0; k < 8 && !placedOne; k++)
+                    {
+                        float ang = k * Mathf.PI / 4f;
+                        Vector3 cand = p + (t1 * Mathf.Cos(ang) + t2 * Mathf.Sin(ang)) * dist;
+                        try { if (PlaceSubstationAt(cand, p.magnitude)) { RelayPlaced++; added++; placedOne = true; nodePos.Add(cand.normalized * num); nodeR2.Add(sc2); } }
+                        catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井PLS覆盖] 异常: " + ex.Message); }
+                    }
                 }
             }
             if (added > 0)
@@ -551,6 +645,9 @@ namespace DSPBlueprintOffset
             try { bp = LoadBp(); }
             catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井摆放] 蓝图解析失败: " + ex.Message); return false; }
             _job = new OilPlacementJob(planet, player, planet.factory, bp);
+            // 4.4.9 全局后置电网：只盖印章，电网交给 GlobalPowerGrid 统一算（感应塔连网+最少配电站）。
+            _job.DeferGrid = true;
+            GlobalPowerGrid.Request();
             DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井摆放] 启动 " + _job.Status);
             return true;
         }

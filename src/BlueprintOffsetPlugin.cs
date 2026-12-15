@@ -1677,6 +1677,7 @@ namespace DSPBlueprintOffset
             // 大矿机全球自动摆放：分帧推进（每帧预算约 6ms，会话守卫防跨档残留）
             GiantMinerPlacerFeature.LateTick();
             OilBlueprintPlacerFeature.LateTick(); // 油井抽油蓝图逐井盖章（与大矿机并行）
+            GlobalPowerGrid.LateTick(); // 4.4.9 全部摆放结束后统一算全局最少配电站电网（须在两个摆放 LateTick 之后）
         }
 
         private void OnGUI()

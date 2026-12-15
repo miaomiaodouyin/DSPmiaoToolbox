@@ -54,6 +54,7 @@ internal sealed class GiantMinerPlacementJob
         ClusterCommit,    // 当前簇：原生验证 + 落地
         PlaceStations,    // 全部矿机落地后：逐台配套卫星配电站
         GridLink,         // 全部配电站落地后：相邻段超原生连结距离的补中继配电站（建成即自动互联）
+        GridRepair,       // 4.4.9 全局电网：建成电力节点后按真实 networkId 查连通，孤岛补中继链直至一张网
     }
 
     // ===== 数据结构 =====
@@ -104,6 +105,11 @@ internal sealed class GiantMinerPlacementJob
     private bool _cancelled;
     private bool _finished;
     private string _result;
+    // 4.4.9 全局后置电网：DeferGrid=摆完矿机即收尾（电网交给 GlobalPowerGrid 统一算）；
+    // GridOnly=不摆矿机、只对全星球既有矿机+油井做「最少配电站覆盖+中继成网」。
+    public bool DeferGrid;
+    public bool GridOnly;
+    private bool _gridConsumersReady;
 
     // —— 矿点 ——
     private readonly List<VeinNode> _nodes = new List<VeinNode>(1024);
@@ -208,6 +214,13 @@ internal sealed class GiantMinerPlacementJob
     private bool _gridFlattened;                 // 当前航点已铺过一次地基（防无限重试）
     private int _gridFlatWait;                   // 中继垫块铺设后的冷却帧数（等地形碰撞体重建）
     private int _gridFlatOk, _gridFlatNoSand, _gridFlatNoTech; // 电网中继自动铺地基统计
+    // 4.4.9 全局电网连通修复：建成电力节点后按真实 networkId 查连通分量，孤岛补中继链直至一张网
+    private int _repairIter;                     // 已修复轮数（防死循环）
+    private int _repairWait;                     // 建成后等待电力网计算的冷却帧
+    private int _repairState;                    // 0=刚建成待冷却 1=已冷却待查连通
+    private int _repairAdded;                    // 修复额外补的中继数
+    private const int RepairMaxIter = 24;        // 最多修复轮（每轮连通若干孤岛）
+    internal static string LastRepairDiag = "(未运行)";   // 诊断：最近一次修复的分量/补链情况（测试钩子读）
     private Vector3[] _flattenPoints;            // 整平刷子网格点缓存（电网中继自动铺地基）
     private int[] _flattenIndices;
     private const int FlattenBrush = 10;                 // 刷子尺寸 10 → 半径 ≈9.91m（原生地基同款）
@@ -266,8 +279,9 @@ internal sealed class GiantMinerPlacementJob
     public string Result => _result ?? string.Empty;
     public bool PlacementSucceeded => _placed > 0;
 
-    public GiantMinerPlacementJob(Player player, PlanetData planet, ItemProto item, ItemProto stationItem = null, HashSet<int> typeFilter = null, bool gridRelay = true)
+    public GiantMinerPlacementJob(Player player, PlanetData planet, ItemProto item, ItemProto stationItem = null, HashSet<int> typeFilter = null, bool gridRelay = true, bool gridOnly = false)
     {
+        GridOnly = gridOnly; // 必须在构造体内 if(GridOnly) 之前置位：对象初始化器在构造后才赋值，会让 GridOnly 分支失效、误初始化矿机几何并走摆矿机流程
         _player = player;
         _planet = planet;
         _factory = planet.factory;
@@ -283,6 +297,13 @@ internal sealed class GiantMinerPlacementJob
         _ghostOnlyStation = stationItem != null && (hist == null || !hist.ItemUnlocked(stationItem.ID));
         _realRadius = planet.realRadius;
         _kScale = Scale / _realRadius;
+        if (GridOnly)
+        {
+            // 全局电网模式：不摆矿机，跳过矿机几何/保护器初始化，直接进配电站覆盖阶段。
+            InitStationGeometry();
+            _phase = Phase.PlaceStations;
+            return;
+        }
         InitBuildGeometry();
         InitProtectors();
         InitStationGeometry();
@@ -306,6 +327,7 @@ internal sealed class GiantMinerPlacementJob
                 case Phase.ClusterCommit: DoClusterCommit(); break;
                 case Phase.PlaceStations: DoPlaceStations(); break;
                 case Phase.GridLink: DoGridLink(); break;
+                case Phase.GridRepair: DoGridRepair(); break;
                 default: Finish(); break;
             }
             if (_phase != before) // 阶段切换诊断：定位单簇耗时分布
@@ -1232,6 +1254,8 @@ internal sealed class GiantMinerPlacementJob
         else
         {
             // 大矿机全部落地 → 逐台配套卫星配电站（功能关闭或一台矿机都没摆时直接收尾）
+            // 4.4.9 DeferGrid：矿机摆完即收尾，电网交给全局后置 GlobalPowerGrid 统一算最少配电站。
+            if (DeferGrid) { Finish(); return; }
             if (_stationItem != null && _placedPos.Count > 0)
             {
                 _phase = Phase.PlaceStations;
@@ -1616,6 +1640,17 @@ internal sealed class GiantMinerPlacementJob
     private void DoPlaceStations()
     {
         if (_cancelled) { Finish(); return; }
+        // 4.4.9 全局电网模式：等油井印章全部摆完（电力感应塔落地）再算电网，确保锚点齐全。
+        if (GridOnly && OilBlueprintPlacerFeature.IsRunning) return;
+        // 4.4.9 全局电网模式：覆盖目标 = 全星球既有大矿机(2316) + 油井印章用电设备(萃取器2307/运输站2103/分拣器2014)。
+        // 一次性收集进 _placedPos（复用既有覆盖贪心+中继 MST 机械），已被既有节点覆盖的随后自动跳过。
+        if (GridOnly && !_gridConsumersReady)
+        {
+            _gridConsumersReady = true;
+            CollectGridConsumers(_placedPos);
+            DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[全局电网] 覆盖目标 {_placedPos.Count} 个（矿机+油井用电设备），既有电力节点 {PowerGridKit.CollectExistingPowerNodes(_factory).Count} 个");
+            if (_placedPos.Count == 0) { Finish(); return; }
+        }
         // 铺完垫块的冷却：FlattenTerrainReform 的地形碰撞体要等游戏按帧重建（原生只标脏），
         // 实测中继垫块（12 探测/帧、天然隔 2-3 帧）全成、配电站（16/帧、隔 1 帧）重探必败
         // cond 23——垫块已成功铺出（铺地基计数 10→11 实证）但射线仍打旧水下地形。
@@ -1702,6 +1737,26 @@ internal sealed class GiantMinerPlacementJob
         }
     }
 
+    /// <summary>4.4.9 全局电网：收集全星球用电设备位置——大矿机(2316) + 油井印章的萃取器(2307)/
+    /// 行星运输站(2103)/分拣器(2014)。实体+虚影都收（虚影建成后才供电，但覆盖规划先按位置算）。</summary>
+    private void CollectGridConsumers(List<Vector3> outPos)
+    {
+        var ep = _factory.entityPool;
+        for (int i = 1; i < _factory.entityCursor; i++)
+        {
+            ref var e = ref ep[i];
+            if (e.id != i) continue;
+            if (e.protoId == 2316 || e.protoId == 2307 || e.protoId == 2103 || e.protoId == 2014) outPos.Add(e.pos);
+        }
+        var pp = _factory.prebuildPool;
+        for (int i = 1; i < _factory.prebuildCursor; i++)
+        {
+            ref var p = ref pp[i];
+            if (p.id != i || p.isDestroyed) continue;
+            if (p.protoId == 2316 || p.protoId == 2307 || p.protoId == 2103 || p.protoId == 2014) outPos.Add(p.pos);
+        }
+    }
+
     /// <summary>覆盖半径内（弦距≤coverR）的未覆盖矿机计数——用于给方位打分（贪心最大覆盖）。</summary>
     private int CountUncoveredNear(Vector3 spos, float coverR)
     {
@@ -1725,7 +1780,6 @@ internal sealed class GiantMinerPlacementJob
     private void BuildStationCandidates(Vector3 mpos, float distMax, float coverR)
     {
         var cand = new List<Vector3>();
-        var score = new List<int>();
         float share2 = (2f * coverR) * (2f * coverR);
         // ① 矿机对中点（覆盖≥2 台，优先）
         for (int j = 0; j < _placedPos.Count; j++)
@@ -1735,25 +1789,29 @@ internal sealed class GiantMinerPlacementJob
             if ((o - mpos).sqrMagnitude > share2) continue;
             Vector3 mid = (mpos + o) * 0.5f;
             if (mid.sqrMagnitude < 1e-6f) continue;
-            mid = mid.normalized * _realRadius;
-            cand.Add(mid); score.Add(CountUncoveredNear(mid, coverR));
+            cand.Add(mid.normalized * _realRadius);
         }
         // ② 环形兜底（覆盖≥1 台）
         for (int y = 0; y < StationYawCount; y++)
-        {
-            Vector3 sp = StationSpot(mpos, y * (360f / StationYawCount), distMax);
-            cand.Add(sp); score.Add(CountUncoveredNear(sp, coverR));
-        }
-        // 按覆盖数降序插入排序（n≤24+邻矿机数，很小）
-        _stationCandidates = new List<Vector3>(cand.Count);
-        var order = new List<int>();
-        for (int a = 0; a < cand.Count; a++)
-        {
-            int b = order.Count - 1;
-            while (b >= 0 && score[order[b]] < score[a]) b--;
-            order.Insert(b + 1, a);
-        }
-        for (int k = 0; k < order.Count; k++) _stationCandidates.Add(cand[order[k]]);
+            cand.Add(StationSpot(mpos, y * (360f / StationYawCount), distMax));
+        // ③ 近环兜底（4.4.8）：远环全泡水/坡陡/被占时，近处可能尚有一小块实地可罩住本机。
+        // 偏转半格避开远环同方位；是否压机身 OBB/泡水仍由 TryPlaceStation 权威把关，覆盖数打分天然把它排到最后。
+        // 4.4.9：近环罩住的 tough 矿机若配电站被地形孤立，由 DoGridRepair 的绕地形侧移补链兜底连回主网。
+        for (int y = 0; y < StationYawCount; y++)
+            cand.Add(StationSpot(mpos, y * (360f / StationYawCount) + (180f / StationYawCount), distMax * 0.55f));
+        // 4.4.9 多线程打分：CountUncoveredNear 只读 _placedPos/_minerCovered（打分期间无写入），可并行。
+        int n = cand.Count;
+        var score = new int[n];
+        if (n >= 12)
+            Parallel.For(0, n, k => { score[k] = CountUncoveredNear(cand[k], coverR); });
+        else
+            for (int k = 0; k < n; k++) score[k] = CountUncoveredNear(cand[k], coverR);
+        // 按覆盖数降序排序（n≤24+邻矿机数，很小）
+        var order = new int[n];
+        for (int k = 0; k < n; k++) order[k] = k;
+        Array.Sort(order, (a, b) => score[b].CompareTo(score[a]));
+        _stationCandidates = new List<Vector3>(n);
+        for (int k = 0; k < n; k++) _stationCandidates.Add(cand[order[k]]);
     }
 
     /// <summary>矿机旁环形探测点：切平面偏移 dist 后投影回球面。</summary>
@@ -1785,7 +1843,8 @@ internal sealed class GiantMinerPlacementJob
         // 4.4.5：把油井电力感应塔(2201) + 既有配电站(2212) 作为锚点纳入电网计算——新配电站直接连进
         // 既有电网（含油井网），不再各算各的成孤岛；锚点预先入树，只为新站补中继，中继数只减不增。
         var existing = PowerGridKit.ExcludeNear(PowerGridKit.CollectExistingPowerNodes(_factory), _stationPosList, 2f);
-        PowerGridKit.BuildRelayWalkAnchored(_stationPosList, conn, existing, _realRadius, conn, PowerGridKit.EffectiveMargin(GridMargin), out _gridWalk, out _gridWalkRef, out _gridNodePos);
+        // 4.4.9 全局电网（GridOnly）：油井感应塔彼此孤立，不能当「已互联锚点」，须全部节点一起生成树连成一张网。
+        PowerGridKit.BuildRelayWalkAnchored(_stationPosList, conn, existing, _realRadius, conn, PowerGridKit.EffectiveMargin(GridMargin), out _gridWalk, out _gridWalkRef, out _gridNodePos, rootAnchors: !GridOnly);
         DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网中继] 新配电站 {_stationPosList.Count} 座 + 既有电力节点 {existing.Count} 个（含油井感应塔），连结距离 {conn:F0}m（步长 {conn * GridMargin:F0}m）→ 中继航点 {_gridWalk.Count} 个");
     }
 
@@ -1846,8 +1905,219 @@ internal sealed class GiantMinerPlacementJob
         if (_gridWalkIdx >= _gridWalk.Count)
         {
             DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网中继] 完成: 中继={_relayPlaced} 失败={_relayFailed} 自动铺地基={_gridFlatOk} 沙土不足={_gridFlatNoSand} 未解锁={_gridFlatNoTech}（配电站建成时自动互相连结成全网）");
-            Finish();
+            // 4.4.9 连通修复对普通大矿机任务与全局电网任务一视同仁：中继航点被地形跳过会断链成多张网，
+            // 统一进 GridRepair 按真实 networkId 补链到一张网（此前仅 GridOnly 进入，普通任务遗留多网）。
+            _phase = Phase.GridRepair; _repairIter = 0; _repairState = 0; _repairWait = 0;
         }
+    }
+
+    /// <summary>
+    /// 4.4.9 全局电网连通修复：中继航点可能因地形/建筑被跳过导致链路断开成多张网。这里先把电力虚影建成
+    /// （只有建成才触发原生 OnNodeAdded 自动连结），等电力网算出 networkId，再按真实连通分量找孤岛，
+    /// 对每个孤岛找最近的主网节点补一条中继链，建成后再查，直到全星球一张网（或达迭代上限）。
+    /// </summary>
+    private void DoGridRepair()
+    {
+        if (_repairState == 0)
+        {
+            AutoBuildPower(true);      // 强制建成本工程电力虚影（含待料）
+            ForceBuildAllPower();      // 再把全星球其余电力虚影（油井感应塔等）也建成，才能读到完整真实 networkId
+            _repairState = 1;
+            _repairWait = 6;           // 等电力网把 networkId 算稳
+            return;
+        }
+        if (_repairWait > 0) { _repairWait--; return; }
+
+        // 读真实连通分量：nodePool 里每个电力节点的 networkId（0=孤立）。按 networkId 分组。
+        var ps = _factory != null ? _factory.powerSystem : null;
+        if (ps == null || ps.nodePool == null) { Finish(); return; }
+        var compOf = new Dictionary<int, int>();      // entityId → 分量号
+        var compNodes = new List<List<Vector3>>();    // 分量 → 节点位置
+        var netToComp = new Dictionary<int, int>();
+        int isoComp = -1;
+        for (int i = 1; i < ps.nodeCursor && i < ps.nodePool.Length; i++)
+        {
+            var nd = ps.nodePool[i];
+            if (nd.id != i || nd.entityId <= 0 || nd.entityId >= _factory.entityCursor) continue;
+            ref var ed = ref _factory.entityPool[nd.entityId];
+            if (ed.id != nd.entityId) continue;
+            Vector3 pos = ed.pos;
+            int comp;
+            if (nd.networkId == 0)
+            {
+                // 孤立节点各自成一个分量
+                comp = compNodes.Count; compNodes.Add(new List<Vector3> { pos });
+            }
+            else
+            {
+                if (!netToComp.TryGetValue(nd.networkId, out comp))
+                { comp = compNodes.Count; compNodes.Add(new List<Vector3>()); netToComp[nd.networkId] = comp; }
+                compNodes[comp].Add(pos);
+            }
+            compOf[nd.entityId] = comp;
+        }
+        if (compNodes.Count <= 1)
+        {
+            LastRepairDiag = $"一张网 分量={compNodes.Count} 补中继={_repairAdded} 轮={_repairIter}";
+            DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网修复] 全星球一张网（修复补中继 {_repairAdded} 座，{_repairIter} 轮）");
+            Finish(); return;
+        }
+        if (_repairIter >= RepairMaxIter)
+        {
+            RemoveUselessIsolatedNodes(compNodes, compOf);
+            LastRepairDiag = $"达上限 分量={compNodes.Count} 补中继={_repairAdded} 轮={_repairIter}";
+            DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网修复] 达迭代上限仍 {compNodes.Count} 张网（补中继 {_repairAdded}），收尾");
+            Finish(); return;
+        }
+        _repairIter++;
+
+        // 找最大分量作主网，其余孤岛逐个连进主网
+        int main = 0;
+        for (int c = 1; c < compNodes.Count; c++) if (compNodes[c].Count > compNodes[main].Count) main = c;
+        float conn = _stationDesc != null && _stationDesc.powerConnectDistance > 0f ? _stationDesc.powerConnectDistance : 60f;
+        float margin = PowerGridKit.EffectiveMargin(GridMargin);
+        int addedThisRound = 0;
+        var detail = new System.Text.StringBuilder();
+        for (int c = 0; c < compNodes.Count; c++)
+        {
+            if (c == main || compNodes[c].Count == 0) continue;
+            // 孤岛 c 与主网最近节点对
+            Vector3 bestA = default, bestB = default; float bestD = float.MaxValue;
+            for (int a = 0; a < compNodes[c].Count; a++)
+                for (int b = 0; b < compNodes[main].Count; b++)
+                {
+                    float d = PowerGridKit.ArcLen(compNodes[c][a].normalized, compNodes[main][b].normalized, _realRadius);
+                    if (d < bestD) { bestD = d; bestA = compNodes[c][a]; bestB = compNodes[main][b]; }
+                }
+            if (bestD <= conn) { detail.Append($"[c{c} n={compNodes[c].Count} d={bestD:F1}<=conn跳过]"); continue; }
+            int got = PlaceRepairChain(bestA, bestB, conn, margin);
+            detail.Append($"[c{c} n={compNodes[c].Count} d={bestD:F1} walk={LastChainWalk} 落={got} 条件={LastChainCond} 末因={LastPlaceFailReason} GO={GridOnly} mp={_placedMinerPoses.Count} bb={(_buildBoxes==null?-1:_buildBoxes.Length)} sd={_stationDonePoses.Count}]");
+            addedThisRound += got;
+        }
+        _repairAdded += addedThisRound;
+        LastRepairDiag = $"第{_repairIter}轮 分量={compNodes.Count} 主网={compNodes[main].Count} 本轮补={addedThisRound} {detail}";
+        DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网修复] 第{_repairIter}轮: {compNodes.Count} 张网，本轮补中继 {addedThisRound} 座");
+        if (addedThisRound == 0) { RemoveUselessIsolatedNodes(compNodes, compOf); LastRepairDiag += " (补不动收尾)"; Finish(); return; } // 补不动了（地形全堵），清掉无覆盖孤岛后收尾避免死循环
+        _repairState = 0; // 建成新中继 → 再冷却 → 再查
+    }
+
+    /// <summary>4.4.9 收尾清理：修复仍补不动的孤岛里，凡是"冗余"的——不覆盖任何用电设备（纯中继被地形挤成孤岛），
+    /// 或它覆盖的设备全都同时被主网节点覆盖（重复覆盖）——直接拆除，它既不供电也不独占覆盖，留着只会让
+    /// "全星球一张网"统计多出一个无意义孤网。独占覆盖到设备的孤岛保留（拆了会让设备漏供）。
+    /// 用偏大的 coverR 判定是保守安全的：大半径内都没有设备，真实(更小)半径内必然也没有。</summary>
+    private void RemoveUselessIsolatedNodes(List<List<Vector3>> compNodes, Dictionary<int, int> compOf)
+    {
+        if (_factory == null || compNodes.Count <= 1) return;
+        int main = 0;
+        for (int c = 1; c < compNodes.Count; c++) if (compNodes[c].Count > compNodes[main].Count) main = c;
+        var consumers = new List<Vector3>();
+        CollectGridConsumers(consumers);
+        float coverR = _stationCoverR > 0f ? _stationCoverR : (_stationDesc != null && _stationDesc.powerCoverRadius > 0f ? _stationDesc.powerCoverRadius : 26.5f);
+        float r2 = coverR * coverR;
+        var mainNodes = compNodes[main];
+        int removed = 0;
+        for (int c = 0; c < compNodes.Count; c++)
+        {
+            if (c == main || compNodes[c].Count != 1) continue;
+            Vector3 pos = compNodes[c][0];
+            // 该孤岛覆盖的设备，是否全都同时被主网覆盖（冗余）？只要有一台是它独占覆盖就保留。
+            bool redundant = true;
+            for (int m = 0; m < consumers.Count; m++)
+            {
+                if ((consumers[m] - pos).sqrMagnitude > r2) continue;   // 不归它覆盖
+                bool alsoMain = false;
+                for (int n = 0; n < mainNodes.Count; n++)
+                    if ((consumers[m] - mainNodes[n]).sqrMagnitude <= r2) { alsoMain = true; break; }
+                if (!alsoMain) { redundant = false; break; }            // 独占覆盖 → 不能拆
+            }
+            if (!redundant) continue;
+            foreach (var kv in compOf)
+                if (kv.Value == c)
+                {
+                    try { _factory.RemoveEntityWithComponents(kv.Key, false); removed++; } catch { }
+                    break;
+                }
+        }
+        if (removed > 0) DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网修复] 清理冗余孤岛中继 {removed} 座");
+    }
+
+    internal static int LastChainWalk = 0;
+    internal static string LastChainCond = "";
+    internal static string LastPlaceFailReason = "";
+
+    /// <summary>修复用：在 a、b 两节点间按等弧长展开中继航点并逐个落地（宽探测+自动铺地基）。返回落地数。</summary>
+    private int PlaceRepairChain(Vector3 a, Vector3 b, float conn, float margin)
+    {
+        List<Vector3> walk; List<int> wref; List<Vector3> nodes;
+        var pair = new List<Vector3> { a, b };
+        PowerGridKit.BuildRelayWalkAnchored(pair, conn, null, _realRadius, conn, margin,
+            out walk, out wref, out nodes, rootAnchors: false);
+        LastChainWalk = walk.Count;
+        var condBefore = new Dictionary<int, int>(_condFails);
+        int placed = 0;
+        for (int w = 0; w < walk.Count; w++)
+        {
+            Vector3 wp = walk[w];
+            bool ok = false; Vector3 okSpot = wp;
+            // 宽探测：48 方位 × 0/1.5/3/4.5/6/7.5m（比主干中继更宽，跨过油井印章建筑/地形障碍）
+            for (int t = 0; t < 48 * 6 && !ok; t++)
+            {
+                Vector3 spot = StationSpot(wp, (t % 48) * (360f / 48f), 1.5f * (t / 48));
+                ok = TryPlaceStation(spot); if (ok) okSpot = spot;
+            }
+            if (!ok)
+            {
+                // 铺地基后再试一圈（桥面取较高端节点半径，且必须露出海平面——否则垫完仍泡水 cond23）
+                float h = Mathf.Max(a.magnitude, b.magnitude);
+                float wh = _planet != null ? _planet.waterHeight : 0f;
+                if (wh > 0f && h < wh + 0.4f) h = wh + 0.4f;
+                h += 0.3f;
+                if (FlattenPadAt(wp, h))
+                {
+                    for (int t = 0; t < 48 * 6 && !ok; t++)
+                    {
+                        Vector3 spot = StationSpot(wp, (t % 48) * (360f / 48f), 1.5f * (t / 48));
+                        ok = TryPlaceStation(spot); if (ok) okSpot = spot;
+                    }
+                }
+            }
+            if (!ok)
+            {
+                // 4.4.9 绕地形侧移：直线航点被水面/陡坡/建筑堵死时，沿垂直于 a→b 弧的方向侧移，
+                // 在仍够得着两端（弦距≤conn）的范围内找一块实地把中继"绕"过去——专治跨湖/绕山补链。
+                Vector3 perp = Vector3.Cross(wp.normalized, (b - a));
+                if (perp.sqrMagnitude > 1e-6f)
+                {
+                    perp.Normalize();
+                    float reach = conn * 0.995f;
+                    for (int side = 0; side < 2 && !ok; side++)
+                    {
+                        Vector3 dir = side == 0 ? perp : -perp;
+                        for (float off = 4f; off <= 36f && !ok; off += 4f)
+                        {
+                            Vector3 spot = (wp + dir * off).normalized * _realRadius;
+                            if ((spot - a).magnitude > reach || (spot - b).magnitude > reach) continue;
+                            if (TryPlaceStation(spot)) { ok = true; okSpot = spot; }
+                        }
+                    }
+                }
+            }
+            if (ok)
+            {
+                placed++;
+                _stationDonePos.Add(okSpot);
+                _stationDonePoses.Add(new Pose(okSpot, Maths.SphericalRotation(okSpot, 0f)));
+            }
+        }
+        var cs = new System.Text.StringBuilder();
+        foreach (var kv in _condFails)
+        {
+            int before; condBefore.TryGetValue(kv.Key, out before);
+            int delta = kv.Value - before;
+            if (delta > 0) cs.Append(kv.Key + ":" + delta + " ");
+        }
+        LastChainCond = cs.ToString();
+        return placed;
     }
 
     /// <summary>
@@ -1945,6 +2215,7 @@ internal sealed class GiantMinerPlacementJob
     {
         if (_tool.factory == null)
         {
+            LastPlaceFailReason = "factoryNull";
             DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[配电站跳过] BuildTool.factory 为空 pos=" + p);
             return false;
         }
@@ -1963,7 +2234,7 @@ internal sealed class GiantMinerPlacementJob
             {
                 var wb = _buildBoxes[b].BindToPose(mp);
                 for (int s = 0; s < sWorld.Length; s++)
-                    if (GmpGeometry.ObbObb(wb, sWorld[s])) return false;
+                    if (GmpGeometry.ObbObb(wb, sWorld[s])) { LastPlaceFailReason = "obbMiner"; return false; }
             }
         }
         for (int m = 0; m < _stationDonePoses.Count; m++)
@@ -1973,7 +2244,7 @@ internal sealed class GiantMinerPlacementJob
             {
                 var wb = _stationBoxes[b].BindToPose(mp);
                 for (int s = 0; s < sWorld.Length; s++)
-                    if (GmpGeometry.ObbObb(wb, sWorld[s])) return false;
+                    if (GmpGeometry.ObbObb(wb, sWorld[s])) { LastPlaceFailReason = "obbStation"; return false; }
             }
         }
 
@@ -1981,7 +2252,7 @@ internal sealed class GiantMinerPlacementJob
         {
             Vector3 lp = _stationLandPoints[i];
             lp.y = 0f;
-            if (!LandPointOk(pose.position + pose.rotation * lp, _stationLandOffset)) return false;
+            if (!LandPointOk(pose.position + pose.rotation * lp, _stationLandOffset)) { LastPlaceFailReason = "landPoint"; return false; }
         }
 
         var preview = _preview;
@@ -2153,18 +2424,35 @@ internal sealed class GiantMinerPlacementJob
     /// OnNodeAdded 自动连结——只留虚影时玩家建了矿机/电塔而配电站仍是虚影，各节点自成孤岛（玩家看到多张电网）。
     /// 这里把已扣料(itemRequired==0)的电力虚影立即建成，全星球当场合并成一张网；缺料虚影保留给玩家补料。
     /// </summary>
-    private void AutoBuildPower()
+    private void AutoBuildPower(bool force = false)
     {
         int built = 0;
         foreach (int pid in _powerPrebuildIds)
         {
             if (pid <= 0 || pid >= _factory.prebuildCursor || pid >= _factory.prebuildPool.Length) continue;
             ref var pd = ref _factory.prebuildPool[pid];
-            if (pd.id != pid || pd.isDestroyed || pd.itemRequired > 0) continue;
+            if (pd.id != pid || pd.isDestroyed) continue;
+            if (!force && pd.itemRequired > 0) continue;
             try { _factory.BuildFinally(_player, pid, false, false); built++; }
             catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[大矿机电网] 自动建成配电站#" + pid + " 异常: " + ex.Message); }
         }
         if (built > 0) DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[大矿机电网] 自动建成配电站+中继 " + built + " 座，电网即时互联成网");
+    }
+
+    /// <summary>修复用：把全星球所有电力虚影（含油井感应塔 2201、其它工程留下的配电站/中继）强制建成，
+    /// 与 GridNetworkCensus 同口径（BuildFinally 不看 itemRequired），确保连通分量分析覆盖全部电力节点。</summary>
+    private void ForceBuildAllPower()
+    {
+        if (_factory == null || _factory.prebuildPool == null) return;
+        var ids = new List<int>();
+        for (int i = 1; i < _factory.prebuildCursor && i < _factory.prebuildPool.Length; i++)
+        {
+            var pd = _factory.prebuildPool[i];
+            if (pd.id != i || pd.isDestroyed) continue;
+            int p = pd.protoId;
+            if (p == 2201 || p == 2202 || p == 2212 || (p >= 2203 && p <= 2209)) ids.Add(i);
+        }
+        foreach (int id in ids) { try { _factory.BuildFinally(_player, id, false, false); } catch (Exception) { } }
     }
 
     private void CleanupTool()
