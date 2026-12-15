@@ -13,6 +13,8 @@ namespace DSPBlueprintOffset
     /// 4.4.3 起：蓝图自带电力感应塔(2201)就地供电，不再每口井旁另摆卫星配电站。
     /// 电网以各印章的感应塔为节点，按「中继数加权 MST」仅在塔与塔之间补卫星配电站(2212)中继，
     /// 把全星球油井电网合成一张（原生 max(双方连结距离) 自动连结，与矿机网就近自动合并）。
+    /// PLS(2103) 只作物流收集、不为它单独配电（用户要求忽略）：它虽是耗电设备，但由蓝图感应塔
+    /// 原生覆盖供电，本功能不给它另摆配电站/中继，也不把它当电网节点。
     /// 复用大矿机工程的扣料/整平/虚影范式；联机不同步问题按用户要求不处理。
     /// </summary>
     internal sealed class OilPlacementJob
@@ -62,6 +64,8 @@ namespace DSPBlueprintOffset
         private readonly ItemProto _teslaItem;       // 电力感应塔 2201（蓝图自带，电网节点）
         private readonly PrefabDesc _teslaDesc;
         private readonly List<Vector3> _teslaPos = new List<Vector3>();     // 各印章感应塔世界位（电网节点）
+        private int _plsIdx = -1;                    // 印章里行星内物流运输站(2103)的下标
+        private readonly List<Vector3> _plsPos = new List<Vector3>();       // 各印章 PLS 世界位（需被电网覆盖）
         private List<Vector3> _gridWalk;             // MST 中继航点
         private List<int> _gridWalkRef;              // 航点所属树边起点感应塔下标（桥面高度基准）
         private int _gridCursor;
@@ -122,6 +126,10 @@ namespace DSPBlueprintOffset
             _teslaItem = LDB.items != null ? LDB.items.Select(2201) : null;
             _teslaDesc = _teslaItem != null ? _teslaItem.prefabDesc : null;
 
+            // PLS(2103)：只作物流、不单独配电，但它是耗电设备，须落在某电力节点覆盖圈内（见 EnsurePlsCoverage）
+            for (int i = 0; i < _stamp.Length; i++)
+                if (_stamp[i].itemId == 2103) { _plsIdx = i; break; }
+
             // 枚举油井（type==Oil）：水面下忽略、已被萃取器覆盖的跳过
             var vp = factory.veinPool;
             for (int i = 1; i < factory.veinCursor; i++)
@@ -177,7 +185,7 @@ namespace DSPBlueprintOffset
                 {
                     // 4.4.3：感应塔已是电网节点，直接进中继阶段（不再每井摆配电站）。
                     if (_stationItem != null && _teslaPos.Count > 1) { BuildGridWaypoints(); _phase = Phase.Relay; _gridCursor = 0; }
-                    else _phase = Phase.Finished;
+                    else { if (_stationItem != null) EnsurePlsCoverage(); _phase = Phase.Finished; }
                 }
             }
 
@@ -191,7 +199,7 @@ namespace DSPBlueprintOffset
                     try { if (PlaceSubstationAt(wp, targetR)) RelayPlaced++; }
                     catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井电网中继] 异常: " + ex.Message); }
                 }
-                if (_gridCursor >= _gridWalk.Count) _phase = Phase.Finished;
+                if (_gridCursor >= _gridWalk.Count) { EnsurePlsCoverage(); _phase = Phase.Finished; }
             }
 
             Status = _phase == Phase.Finished
@@ -291,6 +299,9 @@ namespace DSPBlueprintOffset
             // 4.4.3：记录本印章感应塔世界位作为电网节点（仅当感应塔虚影成功落地）。
             if (_teslaIdx >= 0 && _teslaIdx < n && objIds[_teslaIdx] != 0)
                 _teslaPos.Add(lpos[_teslaIdx]);
+            // 记录 PLS 世界位（须被电网覆盖；感应塔覆盖半径小，PLS 偏远，靠中继配电站覆盖）
+            if (_plsIdx >= 0 && _plsIdx < n && objIds[_plsIdx] != 0)
+                _plsPos.Add(lpos[_plsIdx]);
         }
 
         // ===== 电网配套 =====
@@ -339,6 +350,82 @@ namespace DSPBlueprintOffset
             float teslaConn = _teslaDesc != null && _teslaDesc.powerConnectDistance > 0f ? _teslaDesc.powerConnectDistance : 16f;
             PowerGridKit.BuildRelayWalkEndpoints(_teslaPos, _realRadius, teslaConn, relayConn, GridMargin, out _gridWalk, out _gridWalkRef);
             DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[油井电网] 感应塔节点 {_teslaPos.Count} 座（塔连结 {teslaConn:F0}m），中继配电站连结 {relayConn:F0}m（步长 {relayConn * GridMargin:F0}m）→ 中继航点 {_gridWalk.Count} 个");
+        }
+
+        /// <summary>
+        /// 4.4.4：确保每座 PLS(2103) 落在某电力节点覆盖圈内。感应塔(2201)覆盖半径仅 ~10.5m，
+        /// 而蓝图里 PLS 距感应塔 ~13-14m（固定偏移，旋转改不了距离），故 PLS 实际靠中继配电站(2212,
+        /// 覆盖 ~26.5m)供电。中继航点只保证塔与塔连通，个别 PLS 可能离所有中继都远——对这些落单 PLS
+        /// 就近补一座中继配电站（仅在确有未覆盖时才补，正常印章不额外加塔）。
+        /// </summary>
+        private void EnsurePlsCoverage()
+        {
+            if (_stationItem == null || _plsPos.Count == 0) return;
+            float teslaCover = _teslaDesc != null && _teslaDesc.powerCoverRadius > 0f ? _teslaDesc.powerCoverRadius : 10.5f;
+            float stationCover = _stationDesc != null && _stationDesc.powerCoverRadius > 0f ? _stationDesc.powerCoverRadius : 26.5f;
+            float tc2 = teslaCover * teslaCover, sc2 = stationCover * stationCover;
+            // 覆盖判定须与原生 PowerSystem 同式：把各点投影到参考球面（pos/(alt/num)≈normalized*num）再量弦距。
+            float num = _factory.planet.realRadius + 0.2f;
+            // 关键：覆盖来源要算上「全星球已有电力节点」——大矿机工程先摆的中继配电站/感应塔（含虚影）
+            // 往往已罩住多数 PLS。只盯着本次油井中继会误判落单、白补塔。扫 entityPool(已建)+prebuildPool(虚影)。
+            var nodePos = new List<Vector3>();
+            var nodeR2 = new List<float>();
+            for (int e = 1; e < _factory.entityCursor && e < _factory.entityPool.Length; e++)
+            {
+                if (_factory.entityPool[e].id != e) continue;
+                int pid = _factory.entityPool[e].protoId;
+                if (pid != 2201 && pid != 2212) continue;
+                nodePos.Add(_factory.entityPool[e].pos.normalized * num);
+                nodeR2.Add(pid == 2212 ? sc2 : tc2);
+            }
+            for (int pb = 1; pb < _factory.prebuildCursor && pb < _factory.prebuildPool.Length; pb++)
+            {
+                if (_factory.prebuildPool[pb].id != pb) continue;
+                int pid = _factory.prebuildPool[pb].protoId;
+                if (pid != 2201 && pid != 2212) continue;
+                nodePos.Add(_factory.prebuildPool[pb].pos.normalized * num);
+                nodeR2.Add(pid == 2212 ? sc2 : tc2);
+            }
+            int added = 0;
+            for (int i = 0; i < _plsPos.Count; i++)
+            {
+                Vector3 p = _plsPos[i].normalized * num;
+                bool covered = false;
+                for (int n = 0; n < nodePos.Count && !covered; n++)
+                    if ((nodePos[n] - p).sqrMagnitude <= nodeR2[n]) covered = true;
+                if (covered) continue;
+                // 落单 PLS：优先往「背离最近感应塔」方向外推 6m（印章建筑都聚在井/塔附近，此外侧最空旷），
+                // 再退而绕它切平面 8 向试摆；第一个能落地的中继配电站即用。
+                Vector3 up = p.normalized;
+                Vector3 t1 = Vector3.Cross(up, Vector3.up);
+                if (t1.sqrMagnitude < 0.01f) t1 = Vector3.Cross(up, Vector3.right);
+                t1.Normalize();
+                Vector3 t2 = Vector3.Cross(up, t1).normalized;
+                Vector3 away = Vector3.zero;
+                float bestT = float.MaxValue;
+                for (int t = 0; t < _teslaPos.Count; t++)
+                {
+                    float d2 = (_teslaPos[t] - p).sqrMagnitude;
+                    if (d2 < bestT) { bestT = d2; away = (p - _teslaPos[t]); }
+                }
+                away -= up * Vector3.Dot(away, up); // 投影到切平面
+                bool placedOne = false;
+                if (away.sqrMagnitude > 0.01f)
+                {
+                    Vector3 cand = p + away.normalized * 6f;
+                    try { if (PlaceSubstationAt(cand, p.magnitude)) { RelayPlaced++; added++; placedOne = true; nodePos.Add(cand.normalized * num); nodeR2.Add(sc2); } }
+                    catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井PLS覆盖] 异常: " + ex.Message); }
+                }
+                for (int k = 0; k < 8 && !placedOne; k++)
+                {
+                    float ang = k * Mathf.PI / 4f;
+                    Vector3 cand = p + (t1 * Mathf.Cos(ang) + t2 * Mathf.Sin(ang)) * 6f;
+                    try { if (PlaceSubstationAt(cand, p.magnitude)) { RelayPlaced++; added++; placedOne = true; nodePos.Add(cand.normalized * num); nodeR2.Add(sc2); } }
+                    catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井PLS覆盖] 异常: " + ex.Message); }
+                }
+            }
+            if (added > 0)
+                DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[油井PLS覆盖] 为 {added} 座落单 PLS 就近补中继配电站");
         }
 
         private bool TakeItem(int itemId)

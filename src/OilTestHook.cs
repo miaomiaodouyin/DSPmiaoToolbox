@@ -252,6 +252,24 @@ namespace DSPBlueprintOffset
             return "{\"status\":\"ok\",\"attempted\":" + ids.Count + ",\"built\":" + built + "}";
         }
 
+        /// <summary>诊断：把全部印章建筑虚影(含PLS)驱动原生 BuildFinally，验证 PLS 是否被蓝图感应塔原生供电。</summary>
+        public static string OilCompleteAll()
+        {
+            Player player = GameMain.mainPlayer;
+            if (player == null || player.factory == null) return "{\"status\":\"no-factory\"}";
+            PlanetFactory f = player.factory;
+            var set = new HashSet<int>(StampItems);
+            var ids = new List<int>();
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            {
+                var pd = f.prebuildPool[i];
+                if (pd.id == i && !pd.isDestroyed && set.Contains(pd.protoId)) ids.Add(i);
+            }
+            int built = 0;
+            foreach (int id in ids) { try { f.BuildFinally(player, id, false, false); built++; } catch { } }
+            return "{\"status\":\"ok\",\"attempted\":" + ids.Count + ",\"built\":" + built + "}";
+        }
+
         /// <summary>发放印章所需物品（已付款路径测试）。</summary>
         public static string OilGrant(int each)
         {
@@ -499,6 +517,45 @@ namespace DSPBlueprintOffset
                    ",\"midNeedsOneRelay\":" + (midOk ? "true" : "false") + "}";
         }
 
+        /// <summary>诊断：印章各物品是否耗电设备(isPowerConsumer)——核实 PLS(2103) 是否需供电。
+        /// 同时统计已放置 PLS 实体在 consumerPool 的 networkId（0=未接电网）。</summary>
+        public static string StampPowerInfo()
+        {
+            var sb = new StringBuilder();
+            sb.Append("{\"items\":[");
+            bool first = true;
+            foreach (int id in StampItems)
+            {
+                ItemProto it = LDB.items != null ? LDB.items.Select(id) : null;
+                var d = it != null ? it.prefabDesc : null;
+                if (!first) sb.Append(','); first = false;
+                sb.Append("{\"id\":").Append(id)
+                  .Append(",\"isPowerConsumer\":").Append(d != null && d.isPowerConsumer ? "true" : "false")
+                  .Append(",\"isPowerNode\":").Append(d != null && d.isPowerNode ? "true" : "false")
+                  .Append(",\"workEnergyPerTick\":").Append(d != null ? d.workEnergyPerTick : 0)
+                  .Append('}');
+            }
+            sb.Append("],\"plsConsumers\":[");
+            PlanetFactory f = F();
+            if (f != null && f.powerSystem != null && f.powerSystem.consumerPool != null)
+            {
+                var ps = f.powerSystem;
+                bool fp = true;
+                for (int i = 1; i < ps.consumerCursor && i < ps.consumerPool.Length; i++)
+                {
+                    var cs = ps.consumerPool[i];
+                    if (cs.id != i || cs.entityId <= 0) continue;
+                    int eid = cs.entityId;
+                    if (eid >= f.entityCursor || f.entityPool[eid].id != eid) continue;
+                    if (f.entityPool[eid].protoId != 2103) continue;
+                    if (!fp) sb.Append(','); fp = false;
+                    sb.Append("{\"entity\":").Append(eid).Append(",\"networkId\":").Append(cs.networkId).Append('}');
+                }
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
         /// <summary>4.4.3 电网连通性实测：建成全部电力节点虚影(2201感应塔+2212中继)后，
         /// 读 PowerSystem.nodePool 统计感应塔所属独立电网数。全部感应塔同网=油井电网合成一张。</summary>
         public static string OilGridConnectivity()
@@ -535,6 +592,64 @@ namespace DSPBlueprintOffset
             return "{\"status\":\"ok\",\"builtPower\":" + built +
                    ",\"teslaNodes\":" + teslaNodes + ",\"relayNodes\":" + relayNodes +
                    ",\"teslaNetworks\":" + nets.Count + ",\"isolatedTesla\":" + isolated + "}";
+        }
+
+        /// <summary>诊断：每座已建成 PLS(2103) 到最近感应塔(2201)节点的球面投影弦距 vs 感应塔覆盖半径，
+        /// 定位「覆盖圈外」边缘案例的几何根因（蓝图经度网格随纬度拉伸）。须先 OilCompleteAll 建成。</summary>
+        public static string OilPlsCoverageDiag()
+        {
+            PlanetFactory f = F();
+            if (f == null || f.powerSystem == null) return NoSave();
+            var ps = f.powerSystem;
+            float coverR = 0f;
+            ItemProto tower = LDB.items != null ? LDB.items.Select(2201) : null;
+            if (tower != null && tower.prefabDesc != null) coverR = tower.prefabDesc.powerCoverRadius;
+            float num = f.planet.realRadius + 0.2f;
+            // 收集感应塔(2201)实体的球面投影位置（与 PowerSystem.OnNodeAdded 同式：pos/(alt/num)）。
+            var teslaPos = new List<Vector3>();
+            var teslaNet = new List<int>();
+            for (int i = 1; i < ps.nodeCursor && i < ps.nodePool.Length; i++)
+            {
+                var nd = ps.nodePool[i];
+                if (nd.id != i || nd.entityId <= 0) continue;
+                int eid = nd.entityId;
+                if (eid >= f.entityCursor || f.entityPool[eid].id != eid) continue;
+                if (f.entityPool[eid].protoId != 2201) continue;
+                float ta = f.entityPool[eid].alt / num;
+                Vector3 tp = f.entityPool[eid].pos;
+                teslaPos.Add(new Vector3(tp.x / ta, tp.y / ta, tp.z / ta));
+                teslaNet.Add(nd.networkId);
+            }
+            var sb = new StringBuilder();
+            sb.Append("{\"coverRadius\":").Append(coverR.ToString("F2")).Append(",\"pls\":[");
+            bool first = true;
+            for (int i = 1; i < ps.consumerCursor && i < ps.consumerPool.Length; i++)
+            {
+                var cs = ps.consumerPool[i];
+                if (cs.id != i || cs.entityId <= 0) continue;
+                int eid = cs.entityId;
+                if (eid >= f.entityCursor || f.entityPool[eid].id != eid) continue;
+                if (f.entityPool[eid].protoId != 2103) continue;
+                float pa = cs.plugAlt / num;
+                Vector3 pp = new Vector3(cs.plugPos.x / pa, cs.plugPos.y / pa, cs.plugPos.z / pa);
+                float best = float.MaxValue; int bestNet = 0;
+                for (int t = 0; t < teslaPos.Count; t++)
+                {
+                    float dx = pp.x - teslaPos[t].x, dy = pp.y - teslaPos[t].y, dz = pp.z - teslaPos[t].z;
+                    float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < best) { best = d2; bestNet = teslaNet[t]; }
+                }
+                float dist = best < float.MaxValue ? Mathf.Sqrt(best) : -1f;
+                if (!first) sb.Append(','); first = false;
+                sb.Append("{\"entity\":").Append(eid)
+                  .Append(",\"dist\":").Append(dist.ToString("F2"))
+                  .Append(",\"inCover\":").Append(dist >= 0f && dist <= coverR ? "true" : "false")
+                  .Append(",\"networkId\":").Append(cs.networkId)
+                  .Append(",\"lat\":").Append((Mathf.Asin(Mathf.Clamp(pp.normalized.y, -1f, 1f)) * Mathf.Rad2Deg).ToString("F1"))
+                  .Append('}');
+            }
+            sb.Append("]}");
+            return sb.ToString();
         }
     }
 }
