@@ -278,6 +278,21 @@ namespace DSPBlueprintOffset
             // 锚点预先入树：既有节点已原生互联，不必再为它们彼此补中继
             for (int i = ns; i < n; i++) { inTree[i] = true; dist[i] = 0f; }
             if (na == 0) dist[0] = 0f; // 无锚点：以首个新节点为根
+            else
+            {
+                // 4.4.6 关键修正：锚点已 inTree，Prim 循环不会再处理它们，若不先松弛「锚点→新节点」
+                // 的边，新节点 dist 永远是 MaxValue、只会彼此相连而从不接到锚点 → 新电网与既有电网
+                // 各自孤岛。这里先用每个锚点松弛所有新节点，让新节点能直接挂到最近的既有节点上。
+                for (int a = ns; a < n; a++)
+                    for (int v = 0; v < ns; v++)
+                    {
+                        float arc0 = ArcLen(pos[a], pos[v], radius);
+                        float direct0 = Mathf.Max(conn[a], conn[v]) * margin;
+                        int relays0 = arc0 <= direct0 ? 0 : Mathf.Max(1, Mathf.CeilToInt(arc0 / reach) - 1);
+                        float w0 = relays0 * 100000f + arc0;
+                        if (w0 < dist[v]) { dist[v] = w0; parent[v] = a; }
+                    }
+            }
             for (int k = 0; k < n; k++)
             {
                 int u = -1; float best = float.MaxValue;

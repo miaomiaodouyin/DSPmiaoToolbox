@@ -60,6 +60,7 @@ namespace DSPBlueprintOffset
         private readonly ItemProto _stationItem;     // 卫星配电站 2212（仅作中继；null=未解锁 → 跳过中继）
         private readonly PrefabDesc _stationDesc;
         private readonly List<Vector3> _stationPos = new List<Vector3>();   // 已落地中继配电站（球面）
+        private readonly List<int> _powerPrebuildIds = new List<int>();     // 4.4.6 本工程电力节点虚影id（感应塔+中继），收尾自动建成连网
         private int _teslaIdx = -1;                  // 印章里电力感应塔(2201)的下标
         private readonly ItemProto _teslaItem;       // 电力感应塔 2201（蓝图自带，电网节点）
         private readonly PrefabDesc _teslaDesc;
@@ -185,7 +186,7 @@ namespace DSPBlueprintOffset
                 {
                     // 4.4.3：感应塔已是电网节点，直接进中继阶段（不再每井摆配电站）。
                     if (_stationItem != null && _teslaPos.Count > 1) { BuildGridWaypoints(); _phase = Phase.Relay; _gridCursor = 0; }
-                    else { if (_stationItem != null) EnsurePlsCoverage(); _phase = Phase.Finished; }
+                    else { if (_stationItem != null) EnsurePlsCoverage(); AutoBuildPower(); _phase = Phase.Finished; }
                 }
             }
 
@@ -199,7 +200,7 @@ namespace DSPBlueprintOffset
                     try { if (PlaceSubstationAt(wp, targetR)) RelayPlaced++; }
                     catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井电网中继] 异常: " + ex.Message); }
                 }
-                if (_gridCursor >= _gridWalk.Count) { EnsurePlsCoverage(); _phase = Phase.Finished; }
+                if (_gridCursor >= _gridWalk.Count) { EnsurePlsCoverage(); AutoBuildPower(); _phase = Phase.Finished; }
             }
 
             Status = _phase == Phase.Finished
@@ -298,7 +299,10 @@ namespace DSPBlueprintOffset
             _placedPos.Add(wpos);
             // 4.4.3：记录本印章感应塔世界位作为电网节点（仅当感应塔虚影成功落地）。
             if (_teslaIdx >= 0 && _teslaIdx < n && objIds[_teslaIdx] != 0)
+            {
                 _teslaPos.Add(lpos[_teslaIdx]);
+                if (objIds[_teslaIdx] < 0) _powerPrebuildIds.Add(-objIds[_teslaIdx]);
+            }
             // 记录 PLS 世界位（须被电网覆盖；感应塔覆盖半径小，PLS 偏远，靠中继配电站覆盖）
             if (_plsIdx >= 0 && _plsIdx < n && objIds[_plsIdx] != 0)
                 _plsPos.Add(lpos[_plsIdx]);
@@ -337,7 +341,28 @@ namespace DSPBlueprintOffset
                 return false;
             }
             _stationPos.Add(p);
+            _powerPrebuildIds.Add(pid);
             return true;
+        }
+
+        /// <summary>
+        /// 4.4.6：收尾把本工程摆下的电力节点虚影（感应塔+中继配电站）驱动原生 BuildFinally 建成实体。
+        /// 电力节点只有「建成」才触发 OnNodeAdded 自动连结——若只留虚影，玩家建了电塔而中继仍是虚影时
+        /// 各塔自成孤岛（实测 17 塔=17 网）。这里把已扣料(itemRequired==0)的电力虚影立即建成，全星球
+        /// 当场合并成一张网；缺料虚影(itemRequired&gt;0)保留给玩家补料，不强建。生产建筑(萃取器/带/PLS)不在此列。
+        /// </summary>
+        private void AutoBuildPower()
+        {
+            int built = 0;
+            foreach (int pid in _powerPrebuildIds)
+            {
+                if (pid <= 0 || pid >= _factory.prebuildCursor || pid >= _factory.prebuildPool.Length) continue;
+                ref var pd = ref _factory.prebuildPool[pid];
+                if (pd.id != pid || pd.isDestroyed || pd.itemRequired > 0) continue;
+                try { _factory.BuildFinally(_player, pid, false, false); built++; }
+                catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井电网] 自动建成电力节点#" + pid + " 异常: " + ex.Message); }
+            }
+            if (built > 0) DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[油井电网] 自动建成电力节点 " + built + " 座（感应塔+中继），电网即时互联成网");
         }
 
         /// <summary>

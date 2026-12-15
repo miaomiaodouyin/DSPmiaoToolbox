@@ -201,6 +201,7 @@ internal sealed class GiantMinerPlacementJob
     private int _gridTry;                        // 当前航点已尝试的探测数
     private bool _gridInit;                      // 航点已生成
     private int _relayPlaced, _relayFailed;      // 统计
+    private readonly List<int> _powerPrebuildIds = new List<int>(); // 4.4.6 本工程配电站+中继虚影id，收尾自动建成连网
     private List<int> _gridWalkRef;              // 每个航点所属树边的起点节点下标（桥面高度基准，指向 _gridNodePos）
     private List<Vector3> _gridNodePos;          // 4.4.5：新配电站 + 既有电力节点（油井感应塔/既有配电站）合并表，供航点取桥面高度
     private bool _gridFlattened;                 // 当前航点已铺过一次地基（防无限重试）
@@ -2074,6 +2075,7 @@ internal sealed class GiantMinerPlacementJob
             }
             if (_diagVerbose)
                 DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[配电站成功] {(haveItem ? "实体" : "虚影(待材料)")} pos={p}");
+            _powerPrebuildIds.Add(prebuildId);
             return true;
         }
         finally
@@ -2091,6 +2093,7 @@ internal sealed class GiantMinerPlacementJob
         if (_finished) return;
         CleanupTool();
         RestoreBuriedVeins(); // 取消/收尾时复原所有仍被掩埋的混型矿点（幂等）
+        AutoBuildPower();     // 4.4.6 把本工程配电站+中继虚影即时建成，电网当场互联成一张（不留孤岛）
         // 诊断日志：逐簇明细 + 条件失败分布
         var sb = new System.Text.StringBuilder();
         for (int i = 0; i < _diag.Count; i++) sb.AppendLine("[诊断] " + _diag[i]);
@@ -2142,6 +2145,25 @@ internal sealed class GiantMinerPlacementJob
         GiantMinerPlacerFeature.LastRelayFailed = _relayFailed;
         GiantMinerPlacerFeature.LastStationSkippedCovered = _stationSkippedCovered;
         _finished = true;
+    }
+
+    /// <summary>
+    /// 4.4.6：收尾把本工程摆下的配电站+中继虚影驱动原生 BuildFinally 建成实体。电力节点只有「建成」才触发
+    /// OnNodeAdded 自动连结——只留虚影时玩家建了矿机/电塔而配电站仍是虚影，各节点自成孤岛（玩家看到多张电网）。
+    /// 这里把已扣料(itemRequired==0)的电力虚影立即建成，全星球当场合并成一张网；缺料虚影保留给玩家补料。
+    /// </summary>
+    private void AutoBuildPower()
+    {
+        int built = 0;
+        foreach (int pid in _powerPrebuildIds)
+        {
+            if (pid <= 0 || pid >= _factory.prebuildCursor || pid >= _factory.prebuildPool.Length) continue;
+            ref var pd = ref _factory.prebuildPool[pid];
+            if (pd.id != pid || pd.isDestroyed || pd.itemRequired > 0) continue;
+            try { _factory.BuildFinally(_player, pid, false, false); built++; }
+            catch (Exception ex) { DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[大矿机电网] 自动建成配电站#" + pid + " 异常: " + ex.Message); }
+        }
+        if (built > 0) DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox("[大矿机电网] 自动建成配电站+中继 " + built + " 座，电网即时互联成网");
     }
 
     private void CleanupTool()

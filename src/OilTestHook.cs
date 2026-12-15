@@ -594,6 +594,94 @@ namespace DSPBlueprintOffset
                    ",\"teslaNetworks\":" + nets.Count + ",\"isolatedTesla\":" + isolated + "}";
         }
 
+        /// <summary>4.4.6 全电网普查：建成全部电力节点虚影后，统计 PowerSystem.nodePool 里「所有」电力节点
+        /// （感应塔2201/配电站2212/无线塔2202/各类发电设备）的独立 networkId 总数——这才是玩家点开电塔看到
+        /// 的电网数。只数感应塔会漏掉大矿机配电站自成孤岛的情形。同时给出每类节点数与孤立(networkId=0)数。</summary>
+        public static string GridNetworkCensus()
+        {
+            PlanetFactory f = F();
+            Player player = GameMain.mainPlayer;
+            if (f == null || player == null) return NoSave();
+            int built = 0;
+            var ids = new List<int>();
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            {
+                var pd = f.prebuildPool[i];
+                if (pd.id == i && !pd.isDestroyed && IsPowerProto(pd.protoId)) ids.Add(i);
+            }
+            foreach (int id in ids) { try { f.BuildFinally(player, id, false, false); built++; } catch { } }
+            var ps = f.powerSystem;
+            var nets = new HashSet<int>();
+            int total = 0, isolated = 0, tesla = 0, sub = 0, other = 0;
+            var netSize = new Dictionary<int, int>();
+            if (ps != null && ps.nodePool != null)
+            {
+                for (int i = 1; i < ps.nodeCursor && i < ps.nodePool.Length; i++)
+                {
+                    var nd = ps.nodePool[i];
+                    if (nd.id != i || nd.entityId <= 0) continue;
+                    int eid = nd.entityId;
+                    if (eid >= f.entityCursor || f.entityPool[eid].id != eid) continue;
+                    int proto = f.entityPool[eid].protoId;
+                    if (!IsPowerProto(proto)) continue;
+                    total++;
+                    if (proto == 2201) tesla++; else if (proto == 2212) sub++; else other++;
+                    if (nd.networkId == 0) { isolated++; continue; }
+                    nets.Add(nd.networkId);
+                    int c; netSize.TryGetValue(nd.networkId, out c); netSize[nd.networkId] = c + 1;
+                }
+            }
+            var sizes = new List<string>();
+            foreach (var kv in netSize) sizes.Add(kv.Key + ":" + kv.Value);
+            return "{\"status\":\"ok\",\"builtPower\":" + built +
+                   ",\"powerNodes\":" + total + ",\"tesla\":" + tesla + ",\"substation\":" + sub + ",\"other\":" + other +
+                   ",\"networks\":" + nets.Count + ",\"isolated\":" + isolated +
+                   ",\"netSizes\":\"" + string.Join(",", sizes.ToArray()) + "\"}";
+        }
+
+        private static bool IsPowerProto(int proto)
+        {
+            // 电力节点：感应塔/无线塔/配电站 + 常见发电设备（风电2203/火电2204/核电2205/太阳2206/射线2207/小太阳2208/锅2209）
+            return proto == 2201 || proto == 2202 || proto == 2212 ||
+                   (proto >= 2203 && proto <= 2209);
+        }
+
+        /// <summary>4.4.6 诊断：只建成感应塔(2201)虚影、中继配电站(2212)仍留虚影，数感应塔 networkId 分布。
+        /// 复现玩家「只建了电塔、中继还没建」时看到的多电网现象——若 networks&gt;1 说明电网靠中继建成才连通。</summary>
+        public static string OilGridTeslaOnly()
+        {
+            PlanetFactory f = F();
+            Player player = GameMain.mainPlayer;
+            if (f == null || player == null) return NoSave();
+            int built = 0;
+            var ids = new List<int>();
+            for (int i = 1; i < f.prebuildCursor && i < f.prebuildPool.Length; i++)
+            {
+                var pd = f.prebuildPool[i];
+                if (pd.id == i && !pd.isDestroyed && pd.protoId == 2201) ids.Add(i);
+            }
+            foreach (int id in ids) { try { f.BuildFinally(player, id, false, false); built++; } catch { } }
+            var ps = f.powerSystem;
+            var nets = new HashSet<int>();
+            int teslaNodes = 0, isolated = 0;
+            if (ps != null && ps.nodePool != null)
+            {
+                for (int i = 1; i < ps.nodeCursor && i < ps.nodePool.Length; i++)
+                {
+                    var nd = ps.nodePool[i];
+                    if (nd.id != i || nd.entityId <= 0) continue;
+                    int eid = nd.entityId;
+                    if (eid >= f.entityCursor || f.entityPool[eid].id != eid) continue;
+                    if (f.entityPool[eid].protoId != 2201) continue;
+                    teslaNodes++;
+                    if (nd.networkId == 0) { isolated++; continue; }
+                    nets.Add(nd.networkId);
+                }
+            }
+            return "{\"status\":\"ok\",\"builtTesla\":" + built + ",\"teslaNodes\":" + teslaNodes +
+                   ",\"networks\":" + nets.Count + ",\"isolated\":" + isolated + "}";
+        }
+
         /// <summary>诊断：每座已建成 PLS(2103) 到最近感应塔(2201)节点的球面投影弦距 vs 感应塔覆盖半径，
         /// 定位「覆盖圈外」边缘案例的几何根因（蓝图经度网格随纬度拉伸）。须先 OilCompleteAll 建成。</summary>
         public static string OilPlsCoverageDiag()
