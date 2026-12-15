@@ -892,6 +892,7 @@ namespace DSPBlueprintOffset
                     UguiKit.SetText(_gammaRateLabel, GammaRateText());
                 });
             y += 26f;
+            y += 28f;   // m07695：目标行星行前再空一行
             // m19068（用户）：红框位置加目标行星筛选——默认当前星球，其它星球从内到外，免去逐星球跑图
             BuildTargetPicker(pane, pillSpr, font, ref _gammaTargetBtn, ref _gammaPopRect, ref _gammaPopOpen, y); y += 28f;
             _gammaTargetBtn.onClick.AddListener(() => ToggleTargetPop(true));
