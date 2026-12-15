@@ -876,12 +876,12 @@ namespace DSPBlueprintOffset
         // ---------- 子页签 2：射线角度计算器 ----------
         private float BuildGammaPane(RectTransform pane, Sprite pillSpr, Font font)
         {
-            // m07670（用户）：滑条整体往下移一行（顶部留空行），后续内容随之 +28；返回值再 +28 —— 窗口总高共加两行。
-            float y = 28f;
+            // m07670/m07685（用户）：文本行留在顶部第一行不动；滑条下移到第二行；底部再留一行 —— 窗口总高加两行。
+            float y = 0f;
             // m07572（用户）：射线角度计算倍率滑条 1~30（默认 1=原版）。改的是 EnergyCap_Gamma_Req 的点积斜率 6。
             _gammaRateLabel = NewLabel(pane, "gammaRateLabel", 8f, y + 4f, 464f, 16f, 12, TextMain, font);
             UguiKit.SetText(_gammaRateLabel, GammaRateText());
-            y += 22f;
+            y += 28f;
             _gammaRateSlider = UguiKit.NewSlider(pane, "gammaRateSlider", 8f, y, 464f, 16f,
                 GammaAngleRateFeature.MinRate, GammaAngleRateFeature.MaxRate, GammaAngleRateFeature.Rate, true,
                 new Color(0.18f, 0.20f, 0.24f, 0.9f), new Color(0.35f, 0.78f, 0.42f, 0.9f), new Color(0.95f, 0.95f, 0.98f, 1f),
