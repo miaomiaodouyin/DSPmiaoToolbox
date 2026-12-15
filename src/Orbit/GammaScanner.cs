@@ -44,7 +44,8 @@ namespace DSPBlueprintOffset
         protected override float SamplePoint(int i, Vector3 zenith, float lon)
         {
             float dot = Vector3.Dot(samples.sunLocal[i].normalized, zenith.normalized);
-            return OrbitMath.Clamp01((dot + sphereFactor) * OrbitMath.StrengthSlope + OrbitMath.StrengthOffset);
+            // m07713：斜率跟随滑条倍率（6×rate）——与 OrbitMath.GammaStrength 同口径
+            return OrbitMath.Clamp01((dot + sphereFactor) * GammaAngleRateFeature.EffectiveSlope() + OrbitMath.StrengthOffset);
         }
 
         protected override void FinishScan()
