@@ -92,13 +92,13 @@ namespace DSPBlueprintOffset
         /// <summary>
         /// 射线接收器瞬时强度（规划用几何部分）：
         /// strength = clamp01((dot(太阳方向, 天顶) + 0.8×云覆盖 + 透镜增益)×slope + 0.5)。
-        /// slope 跟随「射线角度计算倍率」滑条（6×倍率，m07713）：滑条改倍率，本计算器/纬度带/评分榜同步按新斜率计算。
+        /// slope 固定 6（原版常量，m07797：滑条改调「对日角度计算间隔」节流游戏每帧重算，不再改斜率）。
         /// 本工具不做云/透镜建模（cloud=0, lens=0，即与无云无透镜的游戏公式退化一致），距离衰减不建模。
         /// </summary>
         public static float GammaStrength(Vector3 sunLocalDir, Vector3 zenith, float cloudCover, float lensGain)
         {
             float dot = Vector3.Dot(sunLocalDir.normalized, zenith.normalized);
-            return Clamp01((dot + 0.8f * cloudCover + lensGain) * GammaAngleRateFeature.EffectiveSlope() + StrengthOffset);
+            return Clamp01((dot + 0.8f * cloudCover + lensGain) * StrengthSlope + StrengthOffset);
         }
 
         /// <summary>无云无透镜的便捷重载（规划主路径）。</summary>

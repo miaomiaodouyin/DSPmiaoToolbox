@@ -1,19 +1,18 @@
-// GammaAngleRateFeature —— 射线接收站「角度计算倍率」（用户 m07572）。
+// GammaAngleRateFeature —— 射线接收站「对日角度计算间隔」（用户 m07572 → m07797 语义修正）。
 //
-// 原版机制（反编译实证，PowerGeneratorComponent.EnergyCap_Gamma_Req，decomp\PowerGeneratorComponent.cs:411-424）：
-//   currentStrength = clamp01( (sunDir·receiverDir + increase*0.8 + 离子增强) * 6 + 0.5 )
-// 斜率 6 意味着点积 ≥ 1/12 时强度即封顶 —— 接收站背着太阳 8° 就"满角度"了，
-// 但"半强度带"（晨昏线附近）仍由这个 6 控制。每帧 tick 都跑（阶段 1201）。
+// 原版机制（反编译实证）：PowerGeneratorComponent.EnergyCap_Gamma_Req（decomp\PowerGeneratorComponent.cs:411-424）
+// 由 PowerSystem.RequestDysonSpherePower 每游戏 tick 对每座射线接收站调用（阶段 1201，GameLogic.cs:848），
+// 每次都重算：太阳方向·接收站朝向点积 → currentStrength（对日角度匹配）→ 请求量。
+// 太阳相对行星方向每 tick 只挪一丁点，逐帧重算纯属浪费 —— 大群接收站 + 大戴森球时显著耗 CPU。
 //
-// 本功能：把斜率 6 换成 6 × 倍率（1~30，默认 1=原版）。倍率越大，
-// 越小的对日角度就能达到满接收强度 —— 玩家自行权衡（更早满功率 vs 非真实角度）。
-// 实现：transpiler 只替换那一个 ldc.r4 6f（方法体内 6f 唯一），调 EffectiveSlope() 返回 6*rate。
-// 倍率=1 时 6*1=6f 与原版浮点逐位一致，行为零变化；
-// 未来游戏更新改了这条算式、模式失配 → 找不到 6f+mul 即原样返回不打补丁（graceful skip）。
+// 本功能（m07797）：滑条 = 「对日角度计算间隔」N tick（1~30，默认 1=每帧重算，原版）。
+//   N>1 时每站每 N tick 才真正重算一次方向匹配；其余 tick 直接返回上次缓存请求量，
+//   currentStrength/warmupSpeed 等沿用上次值 —— 即"对日角度更新时间放大 N 倍"，计算量降为 1/N。
+//   N=1 走快路径（无缓存查找），与原版行为位级一致。
+// 实现：Prefix+Postfix 节流（不改原方法 IL，比 transpiler 更稳）。
+//   失配安全：游戏更新改了方法签名 → Harmony 自动跳过整个补丁（prefix 挂不上即原样运行），不硬崩。
 using System;
 using System.Collections.Generic;
-using System.Reflection;
-using System.Reflection.Emit;
 using BepInEx.Configuration;
 using HarmonyLib;
 
@@ -27,7 +26,7 @@ namespace DSPBlueprintOffset
 
         private static ConfigEntry<int> _rateEntry;
 
-        /// <summary>当前倍率（1~30，cfg 持久化）。读热路径：每帧每接收站一次，走本地缓存。</summary>
+        /// <summary>当前间隔 N tick（1~30，cfg 持久化）。读热路径：每帧每接收站一次，走本地缓存。</summary>
         public static int Rate
         {
             get
@@ -37,50 +36,126 @@ namespace DSPBlueprintOffset
             }
         }
 
-        /// <summary>transpiler 调用：有效斜率 = 6 × 倍率。倍率=1 → 6f（与原版位级一致）。</summary>
-        public static float EffectiveSlope() { return 6f * Rate; }
-
-        /// <summary>UI/测试钩子写入：钳制 + cfg 落盘。</summary>
+        /// <summary>UI/测试钩子写入：钳制 + cfg 落盘。改间隔自动清运行统计 + 诊断探针（重新观测）。</summary>
         public static void SetRate(int v)
         {
             v = v < MinRate ? MinRate : (v > MaxRate ? MaxRate : v);
             if (_rateEntry != null) _rateEntry.Value = v;
+            ResetStats();
+            _probeId = -1;
+            _probeTicks.Clear();
         }
 
         internal static void Init(ConfigFile cfg)
         {
             if (_rateEntry != null) return;
-            _rateEntry = cfg.Bind("射线接收倍率/GammaAngleRate", "角度计算倍率/AngleSlopeRate", DefaultRate,
+            _rateEntry = cfg.Bind("射线接收角度间隔/GammaAngleInterval", "角度计算间隔/AngleCalcInterval", DefaultRate,
                 new ConfigDescription(L10n.T(
-                    "射线接收站角度→强度斜率倍率：1=原版，越大越容易达到满接收强度（1~30）",
-                    "Ray receiver angle→strength slope multiplier: 1 = vanilla, higher reaches full reception more easily (1-30)"),
+                    "对日角度计算间隔（tick）：1=每帧重算（原版），N=每 N tick 重算一次方向匹配，其余 tick 用缓存值，计算量降为 1/N（1~30）",
+                    "Sun-angle recompute interval (ticks): 1 = every frame (vanilla), N = recompute every N ticks and use the cached value otherwise; CPU cost drops to 1/N (1-30)"),
                     new AcceptableValueRange<int>(MinRate, MaxRate)));
         }
+
+        // 每站缓存：id → (间隔N, 所在bucket, 缓存请求量)
+        // ★ 线程安全：RequestDysonSpherePower 在多线程模式下按工厂分片并行跑
+        //   （GameLogic.FactoryBeforePowerGameTick_Parallel），多个 worker 线程同时进入本补丁
+        //   —— 无锁 Dictionary 会数据竞争（首轮仿真实证：cacheSize 虚增到 2222、missBucket 43k、
+        //   命中率仅 33%）。一把全局锁足够：每 tick 每站各一次进出（纳秒级），远低于省下的重算。
+        private struct Entry { public int k; public long bucket; public long result; }
+        private static readonly Dictionary<int, Entry> _cache = new Dictionary<int, Entry>(256);
+        private static readonly object _gate = new object();
+
+        internal static void CountCall() { System.Threading.Interlocked.Increment(ref _totalCalls); }
+        internal static void CountReal() { System.Threading.Interlocked.Increment(ref _realCalcs); }
+        internal static void CountHit() { System.Threading.Interlocked.Increment(ref _cacheHits); }
+        private static long _totalCalls, _realCalcs, _cacheHits;
+        internal static long TotalCalls { get { return _totalCalls; } }
+        internal static long RealCalcs { get { return _realCalcs; } }
+        internal static long CacheHits { get { return _cacheHits; } }
+
+        // 诊断：前 3 次调用的栈样本 + 首个站 id 的调用 tick 序列（判定 gameTick 与调用频率的相位）
+        internal static volatile string _who1, _who2, _who3;
+        internal static int _probeId = -1;
+        internal static readonly System.Collections.Generic.List<long> _probeTicks = new System.Collections.Generic.List<long>(16);
+        internal static void DiagWho(int id)
+        {
+            try
+            {
+                long n = _totalCalls;
+                if (n <= 3)   // 只采样前 3 次：StackTrace 构造贵，绝不进常态热路径
+                {
+                    string st = Environment.StackTrace;
+                    if (n == 1) _who1 = st; else if (n == 2) _who2 = st; else _who3 = st;
+                }
+                if (_probeId < 0) _probeId = id;
+                if (id == _probeId && _probeTicks.Count < 16) _probeTicks.Add(GameMain.gameTick);
+            }
+            catch { }
+        }
+
+        private static long Bucket(long tick, int k) { return tick / k; }
+
+        internal static bool TryGetCached(int id, int k, out long result)
+        {
+            lock (_gate)
+            {
+                result = 0;
+                if (_cache.TryGetValue(id, out Entry e) && e.k == k)
+                {
+                    if (e.bucket == Bucket(GameMain.gameTick, k))
+                    {
+                        result = e.result;
+                        return true;
+                    }
+                    _missBucket++;    // 诊断：同站但 bucket 已翻（间隔到期）
+                    return false;
+                }
+                _missNoEntry++;       // 诊断：无缓存 / 间隔变更
+                return false;
+            }
+        }
+
+        internal static long _missNoEntry, _missBucket;
+
+        internal static void Store(int id, int k, long result)
+        {
+            lock (_gate)
+            {
+                _cache[id] = new Entry { k = k, bucket = Bucket(GameMain.gameTick, k), result = result };
+            }
+        }
+
+        internal static void ResetStats() { _totalCalls = _realCalcs = _cacheHits = _missNoEntry = _missBucket = 0; }
+        internal static void ClearCache() { lock (_gate) { _cache.Clear(); } }
+        internal static int CacheSize { get { lock (_gate) { return _cache.Count; } } }
     }
 
-    // ---- Harmony 补丁：把 EnergyCap_Gamma_Req 里的点积斜率 6f 换成 6×倍率 ----
+    // ---- Harmony 补丁：节流 EnergyCap_Gamma_Req（每帧重算 → 每 N tick 重算） ----
     [HarmonyPatch(typeof(PowerGeneratorComponent), nameof(PowerGeneratorComponent.EnergyCap_Gamma_Req))]
     internal static class Patch_GammaAngleRate
     {
-        static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        // 返回 false = 跳过原方法（用缓存结果）；true = 照常重算。
+        // __instance 是 struct 拷贝（只读 id，无字段写回需求）；__result 引用传出缓存值。
+        static bool Prefix(PowerGeneratorComponent __instance, ref long __result)
         {
-            var codes = new List<CodeInstruction>(instructions);
-            var slope = typeof(GammaAngleRateFeature).GetMethod(nameof(GammaAngleRateFeature.EffectiveSlope),
-                BindingFlags.Public | BindingFlags.Static);
-
-            // 找「ldc.r4 6 ; mul」——点积斜率。方法体内 6f 仅此一处（其余常量 0.8/0.5/1.5/4/1.388e-5/0.75 均不同）。
-            for (int i = 0; i < codes.Count - 1; i++)
+            GammaAngleRateFeature.CountCall();
+            GammaAngleRateFeature.DiagWho(__instance.id);
+            int k = GammaAngleRateFeature.Rate;
+            if (k <= 1) { GammaAngleRateFeature.CountReal(); return true; }   // 快路径：原版行为
+            if (GammaAngleRateFeature.TryGetCached(__instance.id, k, out long cached))
             {
-                if (codes[i].opcode == OpCodes.Ldc_R4 && codes[i].operand is float f && f == 6f &&
-                    codes[i + 1].opcode == OpCodes.Mul)
-                {
-                    codes[i] = new CodeInstruction(OpCodes.Call, slope);
-                    BlueprintOffsetPlugin.LogToolbox("[射线倍率] 角度斜率 6→6×" + GammaAngleRateFeature.Rate + " 补丁已挂载（倍率=1 时与原版一致）");
-                    return codes;
-                }
+                GammaAngleRateFeature.CountHit();
+                __result = cached;
+                return false;
             }
-            BlueprintOffsetPlugin.LogToolboxWarning("[射线倍率] 未找到点积斜率 6f（游戏版本变更？），跳过不打补丁");
-            return codes;
+            GammaAngleRateFeature.CountReal();   // K=1 与 K>1 未命中都走原方法
+            return true;    // 未命中（新 bucket / 新站 / 间隔变了）→ 原方法重算，Postfix 记缓存
+        }
+
+        static void Postfix(PowerGeneratorComponent __instance, long __result)
+        {
+            int k = GammaAngleRateFeature.Rate;
+            if (k > 1) GammaAngleRateFeature.Store(__instance.id, k, __result);
         }
     }
 }

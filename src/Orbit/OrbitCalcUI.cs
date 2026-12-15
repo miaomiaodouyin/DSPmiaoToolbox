@@ -317,9 +317,10 @@ namespace DSPBlueprintOffset
         /// <summary>m07572：角度倍率行文案。</summary>
         private static string GammaRateText()
         {
+            // m07797：滑条语义 = 对日角度计算间隔（节流每帧重算），1=每帧原版，越大越省 CPU
             return L10n.T(
-                "射线角度计算倍率：" + GammaAngleRateFeature.Rate + "（原版 = 1；越大越容易达到满接收强度，影响全局射线接收）",
-                "Ray angle rate: " + GammaAngleRateFeature.Rate + " (vanilla = 1; higher reaches full reception sooner, affects all ray receivers)");
+                "对日角度计算间隔：" + GammaAngleRateFeature.Rate + " tick（1=每帧重算·原版；越大每站重算越稀，计算量 ≈1/N）",
+                "Sun-angle recompute interval: " + GammaAngleRateFeature.Rate + " ticks (1 = every frame, vanilla; higher = less recomputing, cost ~1/N)");
         }
 
         /// <summary>射线估算行；null = 无扫描结果或原型功率未知。</summary>
@@ -878,7 +879,7 @@ namespace DSPBlueprintOffset
         {
             // m07670/m07685/m07704（用户）：文本行留顶部第一行不动；滑条与文本间空一行（滑条在第三行）；滑条与目标行星间再空一行；底部留一行。
             float y = 0f;
-            // m07572（用户）：射线角度计算倍率滑条 1~30（默认 1=原版）。改的是 EnergyCap_Gamma_Req 的点积斜率 6。
+            // m07572/m07797（用户）：对日角度计算间隔滑条 1~30（默认 1=每帧重算，原版）。节流 EnergyCap_Gamma_Req。
             _gammaRateLabel = NewLabel(pane, "gammaRateLabel", 8f, y + 4f, 464f, 16f, 12, TextMain, font);
             UguiKit.SetText(_gammaRateLabel, GammaRateText());
             y += 56f;

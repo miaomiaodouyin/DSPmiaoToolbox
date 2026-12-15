@@ -2593,7 +2593,8 @@ namespace DSPBlueprintOffset
                     }
                     case 2: // 射线角度计算器
                     {
-                        // m07572（用户）：角度计算倍率滑块 1~30，默认 1=原版。作用于 EnergyCap_Gamma_Req 的点积斜率 6。
+                        // m07572/m07797（用户）：对日角度计算间隔滑块 1~30，默认 1=每帧重算（原版）。
+                        // 节流 PowerGeneratorComponent.EnergyCap_Gamma_Req：每站每 N tick 才真正重算方向匹配，计算量 ≈1/N。
                         if (!_gammaRateSliderInit)
                         {
                             _gammaRateSlider = GammaAngleRateFeature.Rate;   // 跟随 cfg（含外部改 cfg 后开窗）
@@ -2601,8 +2602,8 @@ namespace DSPBlueprintOffset
                         }
                         int curRate = Mathf.RoundToInt(_gammaRateSlider);
                         GUILayout.Label(L10n.T(
-                            "射线角度计算倍率：" + curRate + "（原版 = 1；越大越容易达到满接收强度）",
-                            "Ray angle rate: " + curRate + " (vanilla = 1; higher reaches full reception sooner)"),
+                            "对日角度计算间隔：" + curRate + " tick（1=每帧重算·原版；越大越省 CPU）",
+                            "Sun-angle recompute interval: " + curRate + " ticks (1 = every frame, vanilla; higher saves CPU)"),
                             GUI.skin.label, Array.Empty<GUILayoutOption>());
                         float newRate = GUILayout.HorizontalSlider(_gammaRateSlider, GammaAngleRateFeature.MinRate,
                             GammaAngleRateFeature.MaxRate);
