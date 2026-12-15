@@ -201,7 +201,8 @@ internal sealed class GiantMinerPlacementJob
     private int _gridTry;                        // 当前航点已尝试的探测数
     private bool _gridInit;                      // 航点已生成
     private int _relayPlaced, _relayFailed;      // 统计
-    private List<int> _gridWalkRef;              // 每个航点所属树边的起点配电站下标（桥面高度基准）
+    private List<int> _gridWalkRef;              // 每个航点所属树边的起点节点下标（桥面高度基准，指向 _gridNodePos）
+    private List<Vector3> _gridNodePos;          // 4.4.5：新配电站 + 既有电力节点（油井感应塔/既有配电站）合并表，供航点取桥面高度
     private bool _gridFlattened;                 // 当前航点已铺过一次地基（防无限重试）
     private int _gridFlatWait;                   // 中继垫块铺设后的冷却帧数（等地形碰撞体重建）
     private int _gridFlatOk, _gridFlatNoSand, _gridFlatNoTech; // 电网中继自动铺地基统计
@@ -1633,7 +1634,8 @@ internal sealed class GiantMinerPlacementJob
             _minerCovered = new bool[_placedPos.Count];
             _stationCoverR = _stationDesc != null && _stationDesc.powerCoverRadius > 0f ? _stationDesc.powerCoverRadius : 26.5f;
             // 4.4.2 跨功能共享：已被既有配电站（含油井功能摆下的）覆盖的矿机直接跳过，不再各摆一座。
-            PowerGridKit.InitCoveredByExisting(_placedPos, _minerCovered, PowerGridKit.CollectExistingStations(_factory), _stationCoverR);
+            // 4.4.5：既有节点扩到「配电站 2212 + 油井感应塔 2201」，按各自覆盖半径判覆盖。
+            PowerGridKit.InitCoveredByExistingNodes(_placedPos, _minerCovered, PowerGridKit.CollectExistingPowerNodes(_factory));
         }
         // 探测距离：单环大环。尽量取远（覆盖半径-1.5，保证本矿机仍在覆盖内）以最大化罩到邻矿机；
         // 基准 21m 用于 clears 大矿机长条机身的 OBB。无覆盖数据时回退 21m。
@@ -1778,8 +1780,11 @@ internal sealed class GiantMinerPlacementJob
     {
         float conn = _stationDesc != null && _stationDesc.powerConnectDistance > 0f ? _stationDesc.powerConnectDistance : 60f;
         // 4.4.2：与油井共用 PowerGridKit 的中继数加权 MST（原弧长 MST 会选「略超步长」的边平白多摆中继）。
-        PowerGridKit.BuildRelayWalk(_stationPosList, _realRadius, conn, GridMargin, out _gridWalk, out _gridWalkRef);
-        DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网中继] 配电站 {_stationPosList.Count} 座，连结距离 {conn:F0}m（步长 {conn * GridMargin:F0}m）→ 中继航点 {_gridWalk.Count} 个");
+        // 4.4.5：把油井电力感应塔(2201) + 既有配电站(2212) 作为锚点纳入电网计算——新配电站直接连进
+        // 既有电网（含油井网），不再各算各的成孤岛；锚点预先入树，只为新站补中继，中继数只减不增。
+        var existing = PowerGridKit.ExcludeNear(PowerGridKit.CollectExistingPowerNodes(_factory), _stationPosList, 2f);
+        PowerGridKit.BuildRelayWalkAnchored(_stationPosList, conn, existing, _realRadius, conn, GridMargin, out _gridWalk, out _gridWalkRef, out _gridNodePos);
+        DSPBlueprintOffset.BlueprintOffsetPlugin.LogToolbox($"[电网中继] 新配电站 {_stationPosList.Count} 座 + 既有电力节点 {existing.Count} 个（含油井感应塔），连结距离 {conn:F0}m（步长 {conn * GridMargin:F0}m）→ 中继航点 {_gridWalk.Count} 个");
     }
 
     /// <summary>
@@ -1855,8 +1860,10 @@ internal sealed class GiantMinerPlacementJob
         if (!history.foundationUnlocked) { _gridFlatNoTech++; return false; }
         if (_gridWalkRef == null || _gridWalkIdx >= _gridWalkRef.Count) return false;
         int refIdx = _gridWalkRef[_gridWalkIdx];
-        if (refIdx < 0 || refIdx >= _stationPosList.Count) return false;
-        return FlattenPadAt(wp, _stationPosList[refIdx].magnitude);
+        // 4.4.5：桥面高度基准取「新站+既有节点」合并表（航点树边起点可能是油井感应塔/既有配电站）
+        var nodeTable = _gridNodePos ?? _stationPosList;
+        if (refIdx < 0 || refIdx >= nodeTable.Count) return false;
+        return FlattenPadAt(wp, nodeTable[refIdx].magnitude);
     }
 
     /// <summary>

@@ -41,6 +41,79 @@ namespace DSPBlueprintOffset
             return list;
         }
 
+        /// <summary>既有电力节点（位置 + 供电覆盖半径 + 电力连结距离）。2201 感应塔覆盖/连结小、2212 配电站大，各自取值。</summary>
+        public struct ExistingNode { public Vector3 pos; public float coverR; public float conn; }
+
+        /// <summary>
+        /// 4.4.5：收集星球上已落地的全部电力节点——卫星配电站(2212) + 电力感应塔(2201，含油井蓝图自带的)。
+        /// 之前只收 2212，油井感应塔被漏在电网计算外；现在一并纳入覆盖共享与中继 MST 的锚点。
+        /// </summary>
+        public static List<ExistingNode> CollectExistingPowerNodes(PlanetFactory factory)
+        {
+            var list = new List<ExistingNode>();
+            if (factory == null) return list;
+            float teslaCover = 10.5f, stationCover = 26.5f, teslaConn = 16f, stationConn = 60f;
+            if (LDB.items != null)
+            {
+                var t = LDB.items.Select(2201);
+                if (t != null && t.prefabDesc != null) { if (t.prefabDesc.powerCoverRadius > 0f) teslaCover = t.prefabDesc.powerCoverRadius; if (t.prefabDesc.powerConnectDistance > 0f) teslaConn = t.prefabDesc.powerConnectDistance; }
+                var s = LDB.items.Select(2212);
+                if (s != null && s.prefabDesc != null) { if (s.prefabDesc.powerCoverRadius > 0f) stationCover = s.prefabDesc.powerCoverRadius; if (s.prefabDesc.powerConnectDistance > 0f) stationConn = s.prefabDesc.powerConnectDistance; }
+            }
+            var ep = factory.entityPool;
+            for (int i = 1; i < factory.entityCursor; i++)
+            {
+                ref var e = ref ep[i];
+                if (e.id != i) continue;
+                if (e.protoId == 2212) list.Add(new ExistingNode { pos = e.pos, coverR = stationCover, conn = stationConn });
+                else if (e.protoId == 2201) list.Add(new ExistingNode { pos = e.pos, coverR = teslaCover, conn = teslaConn });
+            }
+            var pp = factory.prebuildPool;
+            for (int i = 1; i < factory.prebuildCursor; i++)
+            {
+                ref var p = ref pp[i];
+                if (p.id != i) continue;
+                if (p.protoId == 2212) list.Add(new ExistingNode { pos = p.pos, coverR = stationCover, conn = stationConn });
+                else if (p.protoId == 2201) list.Add(new ExistingNode { pos = p.pos, coverR = teslaCover, conn = teslaConn });
+            }
+            return list;
+        }
+
+        /// <summary>4.4.5 异型节点覆盖共享：按各节点自身覆盖半径（感应塔小/配电站大）标记已覆盖设备。</summary>
+        public static void InitCoveredByExistingNodes(List<Vector3> consumers, bool[] covered, List<ExistingNode> nodes)
+        {
+            for (int i = 0; i < consumers.Count; i++)
+            {
+                if (covered[i]) continue;
+                for (int s = 0; s < nodes.Count; s++)
+                {
+                    float r2 = nodes[s].coverR * nodes[s].coverR;
+                    if ((consumers[i] - nodes[s].pos).sqrMagnitude <= r2) { covered[i] = true; break; }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 4.4.5：从既有节点里剔除「本工程刚摆下的节点」（位置与 ownPos 重合者）。建中继 MST 时本工程的
+        /// 新节点已落地进 entity/prebuild 池，若不排除会被当成锚点预先入树，导致新节点连到自己的复制品、
+        /// 中继航点全空。eps 取 2m（建筑间距远大于此）。
+        /// </summary>
+        public static List<ExistingNode> ExcludeNear(List<ExistingNode> nodes, List<Vector3> ownPos, float eps)
+        {
+            var result = new List<ExistingNode>();
+            if (nodes == null) return result;
+            float e2 = eps * eps;
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                bool own = false;
+                if (ownPos != null)
+                    for (int j = 0; j < ownPos.Count; j++)
+                        if ((nodes[i].pos - ownPos[j]).sqrMagnitude <= e2) { own = true; break; }
+                if (!own) result.Add(nodes[i]);
+            }
+            return result;
+        }
+
         /// <summary>把已被既有配电站覆盖（弦距≤coverR）的用电设备标记已覆盖。</summary>
         public static void InitCoveredByExisting(List<Vector3> consumers, bool[] covered, List<Vector3> existingStations, float coverR)
         {
@@ -166,6 +239,69 @@ namespace DSPBlueprintOffset
                 float arc = ArcLen(pos[parent[v]], pos[v], radius);
                 if (arc <= reach) continue; // 建成即自动互联，无需中继
                 int seg = Mathf.CeilToInt(arc / reach);
+                for (int i = 1; i < seg; i++)
+                {
+                    walk.Add(Vector3.Slerp(pos[parent[v]], pos[v], (float)i / seg) * radius);
+                    walkRef.Add(parent[v]);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 4.4.5 锚定中继航点（异型节点）：把「新电力节点」连进既有电网，并互联新节点。anchors 是星球上
+        /// 已落地的电力节点（油井感应塔 2201 + 既有配电站 2212），预先入树（视为已在同一张既有网上）；
+        /// 新节点经 Prim 接到「最近的既有节点或另一新节点」。原生按 max(双方连结距离) 判连：
+        /// 树边直连阈值 = max(connU,connV)×margin；超距则补中继链，中继是配电站(2212)，步长 = relayConn×margin。
+        /// stationConn 为新节点连结距离（大矿机=配电站 conn，油井=感应塔 conn）。walkRef 指向「新节点+锚点」
+        /// 合并表 nodeTable 的下标（供铺地基取桥面高度）。无锚点时退化为新节点自连。
+        /// </summary>
+        public static void BuildRelayWalkAnchored(List<Vector3> stationPos, float stationConn, List<ExistingNode> anchors,
+            float radius, float relayConn, float margin,
+            out List<Vector3> walk, out List<int> walkRef, out List<Vector3> nodeTable)
+        {
+            walk = new List<Vector3>();
+            walkRef = new List<int>();
+            nodeTable = new List<Vector3>();
+            int ns = stationPos != null ? stationPos.Count : 0;
+            int na = anchors != null ? anchors.Count : 0;
+            if (ns == 0) return;
+            int n = ns + na;
+            var pos = new Vector3[n];
+            var conn = new float[n];
+            for (int i = 0; i < ns; i++) { pos[i] = stationPos[i].normalized; conn[i] = stationConn; nodeTable.Add(stationPos[i]); }
+            for (int i = 0; i < na; i++) { pos[ns + i] = anchors[i].pos.normalized; conn[ns + i] = anchors[i].conn; nodeTable.Add(anchors[i].pos); }
+            float reach = relayConn * margin;   // 中继↔中继 / 节点↔中继 步长（中继均为配电站）
+            var inTree = new bool[n];
+            var dist = new float[n];
+            var parent = new int[n];
+            for (int i = 0; i < n; i++) { dist[i] = float.MaxValue; parent[i] = -1; }
+            // 锚点预先入树：既有节点已原生互联，不必再为它们彼此补中继
+            for (int i = ns; i < n; i++) { inTree[i] = true; dist[i] = 0f; }
+            if (na == 0) dist[0] = 0f; // 无锚点：以首个新节点为根
+            for (int k = 0; k < n; k++)
+            {
+                int u = -1; float best = float.MaxValue;
+                for (int i = 0; i < n; i++) if (!inTree[i] && dist[i] < best) { best = dist[i]; u = i; }
+                if (u < 0) break;
+                inTree[u] = true;
+                for (int v = 0; v < n; v++)
+                {
+                    if (inTree[v]) continue;
+                    float arc = ArcLen(pos[u], pos[v], radius);
+                    float direct = Mathf.Max(conn[u], conn[v]) * margin; // 原生 max(双方连结距离) 判连
+                    int relays = arc <= direct ? 0 : Mathf.Max(1, Mathf.CeilToInt(arc / reach) - 1);
+                    float w = relays * 100000f + arc;
+                    if (w < dist[v]) { dist[v] = w; parent[v] = u; }
+                }
+            }
+            // 只展开「新节点」的树边（锚点已在树里，彼此不补中继）；parent 可为新节点或锚点
+            for (int v = 0; v < ns; v++)
+            {
+                if (parent[v] < 0) continue;
+                float arc = ArcLen(pos[parent[v]], pos[v], radius);
+                float direct = Mathf.Max(conn[parent[v]], conn[v]) * margin;
+                if (arc <= direct) continue;
+                int seg = Mathf.Max(2, Mathf.CeilToInt(arc / reach));
                 for (int i = 1; i < seg; i++)
                 {
                     walk.Add(Vector3.Slerp(pos[parent[v]], pos[v], (float)i / seg) * radius);
