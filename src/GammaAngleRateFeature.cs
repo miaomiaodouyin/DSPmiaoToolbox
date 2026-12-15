@@ -169,8 +169,10 @@ namespace DSPBlueprintOffset
         [ThreadStatic] private static bool _ranOriginal;
 
         // 返回 false = 跳过原方法（外推合成结果）；true = 照常重算。
-        // struct __instance 经 Harmony 按引用注入（指向 genPool[i] 原地），字段写回生效。
-        static bool Prefix(PowerGeneratorComponent __instance, ref long __result, float eta)
+        // ★ m08230 修复：PowerGeneratorComponent 是 struct —— __instance 必须声明 ref，
+        //   否则外推写的 currentStrength / capacityCurrentTick 落在栈拷贝上，
+        //   真实 genPool[i] 从不被外推更新（cap 被 EnergyCap_Gamma 连乘衰减、stg 冻结）→ 渲染闪烁。
+        static bool Prefix(ref PowerGeneratorComponent __instance, ref long __result, float eta)
         {
             _ranOriginal = false;
             GammaAngleRateFeature.CountCall();
@@ -206,7 +208,7 @@ namespace DSPBlueprintOffset
             return true;
         }
 
-        static void Postfix(PowerGeneratorComponent __instance, ref long __result)
+        static void Postfix(ref PowerGeneratorComponent __instance, ref long __result)
         {
             GammaRateTestHook.WatchSample(ref __instance, __result);   // m08104 观察采样（原方法跑完/跳过合成后）
             // ★ 只有真实重算的调用才记基线（外推 tick 不能 Store，否则基线被外推值污染、slope 归零）

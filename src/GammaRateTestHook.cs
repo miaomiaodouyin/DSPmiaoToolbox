@@ -182,8 +182,17 @@ namespace DSPBlueprintOffset
         internal static void WatchSample(ref PowerGeneratorComponent gen, long ret)
         {
             if (_watchGenId != gen.id || _watch.Count >= 300) return;
-            lock (_watch) _watch.Add(GameMain.gameTick + "," + gen.currentStrength.ToString("F4") + "," +
+            lock (_watch) _watch.Add("R," + GameMain.gameTick + "," + gen.currentStrength.ToString("F4") + "," +
                 gen.capacityCurrentTick + "," + gen.warmup.ToString("F4") + "," + gen.warmupSpeed.ToString("E2") + "," + ret + "\\n");
+        }
+
+        // m08230: 发电相 EnergyCap_Gamma(response) 探针——渲染 power 读取的就是它衰减后的 cap。
+        // 与请求相探针交错，可直接看到每 tick 内「谁写了什么、response 多少」的完整时间线。
+        internal static void EcgSample(ref PowerGeneratorComponent gen, float response)
+        {
+            if (_watchGenId != gen.id || _watch.Count >= 300) return;
+            lock (_watch) _watch.Add("G," + GameMain.gameTick + "," + gen.currentStrength.ToString("F4") + "," +
+                gen.capacityCurrentTick + "," + response.ToString("F3") + "\\n");
         }
 
         /// <summary>机甲传送到观察站旁（跨星球也行；等待游戏自动加载）。站顶上方 40m 看天线。</summary>
@@ -209,6 +218,16 @@ namespace DSPBlueprintOffset
                 return "{\"teleported\":true,\"planet\":\"" + pd.displayName + "\",\"planetId\":" + pd.id + "}";
             }
             catch (Exception e) { return "{\"error\":\"" + e.GetType().Name + ": " + e.Message.Replace("\"", "'") + "\"}"; }
+        }
+    }
+
+    // 发电相衰减探针补丁（仅测试钩子用；与功能补丁独立，正式功能不受影响）
+    [HarmonyPatch(typeof(PowerGeneratorComponent), nameof(PowerGeneratorComponent.EnergyCap_Gamma))]
+    internal static class Patch_EcgWatch
+    {
+        static void Postfix(ref PowerGeneratorComponent __instance, float response)
+        {
+            GammaRateTestHook.EcgSample(ref __instance, response);
         }
     }
 }

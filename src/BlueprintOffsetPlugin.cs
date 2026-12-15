@@ -422,6 +422,7 @@ namespace DSPBlueprintOffset
                         {
                             GammaAngleRateFeature.Init(_pluginConfig);   // 射线接收角度倍率（cfg 先绑好，UI/补丁随时可读）
                             _harmony.PatchAll(typeof(Patch_GammaAngleRate));
+                            _harmony.PatchAll(typeof(Patch_EcgWatch));   // m08230 发电相观察探针（测试钩子）
                             LogToolbox("射线接收角度倍率补丁已挂载（斜率 6→6×倍率，默认 1=原版）。");
                         }
                         catch (Exception exGamma)
