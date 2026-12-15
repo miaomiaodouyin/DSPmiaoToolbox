@@ -91,5 +91,43 @@ namespace DSPBlueprintOffset
             }
             catch (Exception e) { return "{\"error\":\"" + e.GetType().Name + ": " + e.Message.Replace("\"", "'") + "\"}"; }
         }
+        /// <summary>
+        /// 计算器路径探针（m07737）：按 OrbitCalcUI.CalcGamma 同一路径跑完整 GammaScanner 扫描，
+        /// 对比 rate=1 与 rate=30 的输出（best/equator/polar/bestBand）。两者应有显著差异；
+        /// 若相同 → 计算侧未吃到滑条倍率；若不同 → 计算路径 OK，问题在 UI 层。
+        /// </summary>
+        public static string GrCalcProbe()
+        {
+            try
+            {
+                EnsureInit();
+                if (GameMain.data == null || GameMain.data.localPlanet == null)
+                    return "{\"error\":\"no-local-planet\"}";
+                PlanetData planet = GameMain.data.localPlanet;
+                int savedRate = GammaAngleRateFeature.Rate;
+
+                var run = new Func<int, string>(rate =>
+                {
+                    GammaAngleRateFeature.SetRate(rate);
+                    ScanSamples s = ScanSamples.SampleCache.Get(planet, OrbitMath.SampleCount, false,
+                        ScanSamples.SampleWindowMode.RotationDay);
+                    var sc = new GammaScanner();
+                    sc.target = planet;
+                    sc.Start(s);
+                    int guard = 0;
+                    while (!sc.Step(999) && guard++ < 200) { }   // 一次性跑完 61 行
+                    var o = sc.Output;
+                    return "\"best\":" + o.best.score.ToString("0.###") + ",\"eq\":" + o.equatorScore.ToString("0.###") +
+                           ",\"po\":" + o.polarScore.ToString("0.###") + ",\"band\":" + o.bestBandScore.ToString("0.###") +
+                           ",\"bandLat\":" + o.bestBandLat.ToString("0.#");
+                });
+
+                string r1 = run(1);
+                string r30 = run(30);
+                GammaAngleRateFeature.SetRate(savedRate);
+                return "{\"planet\":" + planet.id + ",\"rate1\":{" + r1 + "},\"rate30\":{" + r30 + "}}";
+            }
+            catch (Exception e) { return "{\"error\":\"" + e.GetType().Name + ": " + e.Message.Replace("\"", "'") + "\"}"; }
+        }
     }
 }
