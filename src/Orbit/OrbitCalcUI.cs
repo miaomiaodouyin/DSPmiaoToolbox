@@ -141,6 +141,8 @@ namespace DSPBlueprintOffset
         private LatBands _gammaBars;
         private Text _gammaAdvice, _gammaEstimate;
         private Button _btnGammaCalc;
+        private Slider _gammaRateSlider;    // m07572：射线角度倍率滑条（1~30，默认 1）
+        private Text _gammaRateLabel;       // 倍率当前值显示
         private Button _gammaTargetBtn;           // m19068：目标行星筛选下拉按钮
         private RectTransform _gammaPopRect;
         private bool _gammaPopOpen;
@@ -312,9 +314,16 @@ namespace DSPBlueprintOffset
                 string.IsNullOrEmpty(_spherePaster.blueprintPath) ? L10n.T("内置蓝图（60节点足球）", "Built-in blueprint (60-node geodesic)") : _spherePaster.blueprintPath);
         }
 
-        /// <summary>射线估算行；null = 无扫描结果或原型功率未知。</summary>
-        public string GammaEstimateText()
+        /// <summary>m07572：角度倍率行文案。</summary>
+        private static string GammaRateText()
         {
+            return L10n.T(
+                "射线角度计算倍率：" + GammaAngleRateFeature.Rate + "（原版 = 1；越大越容易达到满接收强度，影响全局射线接收）",
+                "Ray angle rate: " + GammaAngleRateFeature.Rate + " (vanilla = 1; higher reaches full reception sooner, affects all ray receivers)");
+        }
+
+        /// <summary>射线估算行；null = 无扫描结果或原型功率未知。</summary>
+        public string GammaEstimateText()        {
             ScanOutput o = GammaOutput;
             if (o == null) return null;
             float protoMw = GammaProtoMw();
@@ -699,6 +708,7 @@ namespace DSPBlueprintOffset
             _layerBtns.Clear();
             _sphereInfo = null; _sphereDesc = null; _btnPaste = null; _btnDelete = null; _btnStopRot = null; _txtSphereLog = null;
             _gammaResult = null; _gammaBars = null; _gammaAdvice = null; _gammaEstimate = null; _btnGammaCalc = null;
+            _gammaRateSlider = null; _gammaRateLabel = null;
             _gammaTargetBtn = null; _gammaPopRect = null; _gammaPopOpen = false;   // m19068
             _btnGammaRank = null; _rankGammaRect = null; _rankGammaBoard = null;
             _orbitGrid = null; _orbitBtns.Clear(); _lastSelDrawn = -1;
@@ -867,6 +877,20 @@ namespace DSPBlueprintOffset
         private float BuildGammaPane(RectTransform pane, Sprite pillSpr, Font font)
         {
             float y = 0f;
+            // m07572（用户）：射线角度计算倍率滑条 1~30（默认 1=原版）。改的是 EnergyCap_Gamma_Req 的点积斜率 6。
+            _gammaRateLabel = NewLabel(pane, "gammaRateLabel", 8f, y + 4f, 464f, 16f, 12, TextMain, font);
+            UguiKit.SetText(_gammaRateLabel, GammaRateText());
+            y += 22f;
+            _gammaRateSlider = UguiKit.NewSlider(pane, "gammaRateSlider", 8f, y, 464f, 16f,
+                GammaAngleRateFeature.MinRate, GammaAngleRateFeature.MaxRate, GammaAngleRateFeature.Rate, true,
+                new Color(0.18f, 0.20f, 0.24f, 0.9f), new Color(0.35f, 0.78f, 0.42f, 0.9f), new Color(0.95f, 0.95f, 0.98f, 1f),
+                v =>
+                {
+                    int r = Mathf.RoundToInt(v);
+                    GammaAngleRateFeature.SetRate(r);
+                    UguiKit.SetText(_gammaRateLabel, GammaRateText());
+                });
+            y += 26f;
             // m19068（用户）：红框位置加目标行星筛选——默认当前星球，其它星球从内到外，免去逐星球跑图
             BuildTargetPicker(pane, pillSpr, font, ref _gammaTargetBtn, ref _gammaPopRect, ref _gammaPopOpen, y); y += 28f;
             _gammaTargetBtn.onClick.AddListener(() => ToggleTargetPop(true));

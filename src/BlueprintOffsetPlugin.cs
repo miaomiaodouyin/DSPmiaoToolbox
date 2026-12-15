@@ -174,6 +174,8 @@ namespace DSPBlueprintOffset
         // 戴森球页「层」选择网格的文案缓存（4.2.72）：层数 + 占用位图变化才重建
         private static string[] _orbitLayerNames;
         private static int _orbitLayerMax = -1;
+        private static float _gammaRateSlider;          // m07572：射线角度倍率 IMGUI 滑块值（1~30）
+        private static bool _gammaRateSliderInit;       // 开窗懒初始化：跟随 cfg
         private static uint _orbitLayerMask;
 
         // UGUI 复用的 Sprite 包装（4.2.72）：底图归 UguiKit 纹理缓存 / AutoFogPenFeature 缩略图缓存，
@@ -415,6 +417,16 @@ namespace DSPBlueprintOffset
                         catch (Exception exRbd)
                         {
                             LogToolboxWarning("联机崩溃兜底：RunBehavior_Defense_Ground 越界守卫挂载失败：" + exRbd);
+                        }
+                        try
+                        {
+                            GammaAngleRateFeature.Init(_pluginConfig);   // 射线接收角度倍率（cfg 先绑好，UI/补丁随时可读）
+                            _harmony.PatchAll(typeof(Patch_GammaAngleRate));
+                            LogToolbox("射线接收角度倍率补丁已挂载（斜率 6→6×倍率，默认 1=原版）。");
+                        }
+                        catch (Exception exGamma)
+                        {
+                            LogToolboxWarning("射线接收角度倍率补丁挂载失败：" + exGamma);
                         }
                     }
                     AbnormalityGuard.Init(_pluginConfig);        // 屏蔽官方异常统计检查（隐藏功能，cfg 屏蔽异常检查/Enabled）
@@ -2581,6 +2593,24 @@ namespace DSPBlueprintOffset
                     }
                     case 2: // 射线角度计算器
                     {
+                        // m07572（用户）：角度计算倍率滑块 1~30，默认 1=原版。作用于 EnergyCap_Gamma_Req 的点积斜率 6。
+                        if (!_gammaRateSliderInit)
+                        {
+                            _gammaRateSlider = GammaAngleRateFeature.Rate;   // 跟随 cfg（含外部改 cfg 后开窗）
+                            _gammaRateSliderInit = true;
+                        }
+                        int curRate = Mathf.RoundToInt(_gammaRateSlider);
+                        GUILayout.Label(L10n.T(
+                            "射线角度计算倍率：" + curRate + "（原版 = 1；越大越容易达到满接收强度）",
+                            "Ray angle rate: " + curRate + " (vanilla = 1; higher reaches full reception sooner)"),
+                            GUI.skin.label, Array.Empty<GUILayoutOption>());
+                        float newRate = GUILayout.HorizontalSlider(_gammaRateSlider, GammaAngleRateFeature.MinRate,
+                            GammaAngleRateFeature.MaxRate);
+                        if (Mathf.RoundToInt(newRate) != curRate)
+                        {
+                            _gammaRateSlider = Mathf.Clamp(Mathf.RoundToInt(newRate), GammaAngleRateFeature.MinRate, GammaAngleRateFeature.MaxRate);
+                            GammaAngleRateFeature.SetRate(Mathf.RoundToInt(_gammaRateSlider));
+                        }
                         if (GUILayout.Button(L10n.T("计算本行星射线接收器最优经纬度（单日平均·当前季节，720 时刻）",
                             "Compute optimal receiver latitude for this planet (single-day avg · current season, 720 samples)"), _optH26))
                             oc.CalcGamma();

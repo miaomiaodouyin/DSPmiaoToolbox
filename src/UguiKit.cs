@@ -180,6 +180,67 @@ namespace DSPBlueprintOffset
             return tg;
         }
 
+        // ================= 滑条（拷自气体模组同款，久经验证） =================
+
+        public static Slider NewSlider(Transform parent, string name, float x, float y, float w, float h,
+                                       float min, float max, float value, bool wholeNumbers,
+                                       Color trackColor, Color fillColor, Color handleColor,
+                                       Action<float> onChanged)
+        {
+            RectTransform rt = NewRect(parent, name, x, y, w, h);
+            // 整行透明命中区：点在轨道/手柄之外也能拖动（事件冒泡到根上的 Slider）。
+            Image hit = rt.gameObject.AddComponent<Image>();
+            hit.sprite = null;
+            hit.color = new Color(0f, 0f, 0f, 0f);
+            hit.raycastTarget = true;
+
+            float barH = Mathf.Min(8f, h);
+            float barY = (h - barH) * 0.5f;
+            NewImage(rt, "track", 0f, barY, w, barH, null, trackColor, Image.Type.Simple, true);
+
+            // 填充区与轨道同高；fill 的锚点由 Slider 驱动（左→右拉伸）。
+            RectTransform fillArea = NewRect(rt, "fillArea", 0f, barY, w, barH);
+            Image fill = NewImage(fillArea, "fill", 0f, 0f, w, barH, null, fillColor, Image.Type.Simple, false);
+            RectTransform fillRt = (RectTransform)fill.transform;
+            fillRt.anchorMin = Vector2.zero;
+            fillRt.anchorMax = Vector2.one;
+            fillRt.offsetMin = Vector2.zero;
+            fillRt.offsetMax = Vector2.zero;
+
+            // 手柄滑动区左右各缩半个手柄宽，保证手柄中心不越出轨道两端。
+            float handleW = Mathf.Min(14f, h);
+            RectTransform handleArea = FullRect(rt, "handleArea");
+            handleArea.offsetMin = new Vector2(handleW * 0.5f, 0f);
+            handleArea.offsetMax = new Vector2(-handleW * 0.5f, 0f);
+            RectTransform handle = NewRect(handleArea, "handle", 0f, 0f, handleW, h);
+            handle.anchorMin = new Vector2(0f, 0.5f);
+            handle.anchorMax = new Vector2(0f, 0.5f);
+            handle.pivot = new Vector2(0.5f, 0.5f);
+            handle.anchoredPosition = Vector2.zero;
+            handle.sizeDelta = new Vector2(handleW, h);
+            Image handleImg = handle.gameObject.AddComponent<Image>();
+            float r = handleW * 0.5f;
+            handleImg.sprite = SpriteFrom(GenRounded((int)handleW, (int)h, r, Color.white, Color.white, 0f),
+                                          new Vector4(r, r, r, r));
+            handleImg.type = Image.Type.Sliced;
+            handleImg.pixelsPerUnitMultiplier = 1f;
+            handleImg.color = handleColor;
+            handleImg.raycastTarget = true;
+
+            Slider s = rt.gameObject.AddComponent<Slider>();
+            s.fillRect = fillRt;
+            s.handleRect = handle;
+            s.targetGraphic = handleImg;
+            s.transition = Selectable.Transition.None;   // 自管颜色，别让 Unity 覆盖
+            s.direction = Slider.Direction.LeftToRight;
+            s.minValue = min;
+            s.maxValue = max;
+            s.wholeNumbers = wholeNumbers;
+            s.SetValueWithoutNotify(Mathf.Clamp(value, min, max));
+            if (onChanged != null) s.onValueChanged.AddListener(v => onChanged(v));
+            return s;
+        }
+
         // ================= 带去抖的写入 =================
 
         public static void SetText(Text t, string s) { if (t != null && t.text != s) t.text = s; }
