@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -397,6 +397,15 @@ namespace DSPBlueprintOffset
                         catch (Exception exTsk)
                         {
                             LogToolboxWarning("原版崩溃修复：TickSkillLogic 判空补丁挂载失败：" + exTsk);
+                        }
+                        try
+                        {
+                            _harmony.PatchAll(typeof(Patch_CalculateDamageIncomingNreGuard));
+                            LogToolbox("原版崩溃修复：CalculateDamageIncoming 判空补丁已挂载（IL_00FA 地面基地空引用，等离子攻击路径）。");
+                        }
+                        catch (Exception exCdi)
+                        {
+                            LogToolboxWarning("原版崩溃修复：CalculateDamageIncoming 判空补丁挂载失败：" + exCdi);
                         }
                     }
                     AbnormalityGuard.Init(_pluginConfig);        // 屏蔽官方异常统计检查（隐藏功能，cfg 屏蔽异常检查/Enabled）

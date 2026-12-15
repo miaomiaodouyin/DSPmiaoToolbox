@@ -22,6 +22,7 @@
 ---
 
 ### 最近更新
+- **修复地面战斗「等离子攻击」原版空引用崩溃（4.5.2）**：黑雾敌人单位仍引用一个已被摧毁/联机同步移除的地面基地时，原版 `SkillSystem.CalculateDamageIncoming`（IL_00FA）不判空就取基地 id，整个 CombatGround tick 崩（`RunBehavior_Engage_AttackPlasma_Ground` 路径，Nebula 联机最易触发）。工具箱加判空补丁：基地为空时跳过 evolve 减伤、按原伤害返回，等价原版意图，崩溃消除。与已有的 TickSkillLogic 判空修复同类。
 - **自动航路「最近优先队列 + 大存档多线程」（4.5.1）**：每个需求星球不再只连一个最近供应，而是按距离升序连前 N 个最近供应星球（「最近优先」滑条 1~5，默认 1=只最近、保持旧行为），**最近的在队首、缺货由次近补上**。距离计算在大存档（塔数 > 256）自动走**多线程**：并行聚合供需 + 并行距离排序（复用大矿机已验证的 `Parallel.For` 无锁模式），写回航路仍单线程保证安全；**供需没变就命中增量缓存整段跳过重算**，稳定态几乎零开销。小存档走单线程零线程开销。新增分段计时探针（聚合/排序/应用/RefreshTraffic 各段毫秒）。
 - **正式版默认不写日志（4.5.0）**：工具箱默认不再往 `LogOutput.log` 写 Info/Warning 日志——启动期「补丁已挂载 / 已加载」与运行期诊断全部静默，日志保持干净；排障时在 cfg「UI/界面 → 写日志」改 `true` 即恢复。Error（致命失败）不受影响仍会写。
 - **优化大矿机「自动配套卫星配电站」：覆盖共享，少摆配电站**
@@ -500,6 +501,7 @@ All feature toggles and hotkeys live in the in-game "Miao Blueprint Toolbox" win
 ---
 
 ### Recent updates
+- **Fixed a vanilla null-reference crash in ground-combat plasma attacks (4.5.2)**: when a dark-fog enemy unit still references a ground base that was destroyed / removed by multiplayer sync, vanilla `SkillSystem.CalculateDamageIncoming` (IL_00FA) reads the base's id without a null check and crashes the whole CombatGround tick (the `RunBehavior_Engage_AttackPlasma_Ground` path, most easily triggered under Nebula multiplayer). The toolbox adds a null-guard patch: when the base is null it skips the evolve damage reduction and returns the original damage — equivalent to vanilla intent, crash eliminated. Same class as the existing TickSkillLogic null-guard fix.
 - **Auto route "nearest-first queue + multithreading for big saves" (4.5.1)**: each demanding planet no longer links just one nearest supplier — it links its N nearest supply planets in ascending distance order ("Nearest N" slider 1~5, default 1 = nearest only, preserving the old behaviour), **nearest first in the queue, the next-nearest covering any shortage**. Distance computation switches to **multithreading** on big saves (station count > 256): parallel supply/demand aggregation + parallel distance sorting (reusing the giant-miner's proven lock-free `Parallel.For` pattern), while route write-back stays single-threaded for safety; **if supply/demand is unchanged an incremental cache skips the whole recompute**, so the steady state costs almost nothing. Small saves take the single-threaded path with zero threading overhead. Added per-phase timing probes (aggregate / sort / apply / RefreshTraffic, in ms).
 - **Release build writes no logs by default (4.5.0)**: the toolbox no longer writes Info/Warning logs to `LogOutput.log` by default — startup "patch mounted / loaded" lines and runtime diagnostics are all silent, keeping the log clean; flip cfg "UI/界面 → 写日志" to `true` to restore them for troubleshooting. Error (fatal failures) is unaffected and still writes.
 - **Optimized giant-miner "automatic satellite substation": coverage sharing, fewer substations**
