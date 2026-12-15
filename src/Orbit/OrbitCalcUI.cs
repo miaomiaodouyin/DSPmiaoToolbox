@@ -324,8 +324,8 @@ namespace DSPBlueprintOffset
                     "检测到 SampleAndHoldSim：其自带 gamma 降频，本滑条自动让位（不生效）",
                     "SampleAndHoldSim detected: it already throttles gamma — this slider yields (inactive)");
             return L10n.T(
-                "对日角度计算间隔：" + GammaAngleRateFeature.Rate + " tick（1=每帧重算·原版；越大每站重算越稀，计算量 ≈1/N）",
-                "Sun-angle recompute interval: " + GammaAngleRateFeature.Rate + " ticks (1 = every frame, vanilla; higher = less recomputing, cost ~1/N)");
+                "对日角度计算间隔：" + GammaAngleRateFeature.Rate + " tick（1=每帧重算·原版；越大重算越稀、间隔内线性外推，功率连续不闪）",
+                "Sun-angle recompute interval: " + GammaAngleRateFeature.Rate + " ticks (1 = every frame, vanilla; higher = less recomputing, linearly interpolated in between — smooth power, no flicker)");
         }
 
         /// <summary>射线估算行；null = 无扫描结果或原型功率未知。</summary>
