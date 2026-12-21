@@ -31,7 +31,7 @@ namespace DSPBlueprintOffset
     {
         public const string GUID = "dsp.blueprintoffset";
         public const string NAME = "DSPBlueprintOffset";
-        public const string VERSION = "6.4.3";
+        public const string VERSION = "4.7.5";
 
         /// <summary>模组作者（显示在窗口顶部的署名行里）。</summary>
         public const string AUTHOR = "妙妙在路上";
@@ -72,6 +72,8 @@ namespace DSPBlueprintOffset
         private ConfigEntry<float> _uiHeightEntry;
         private ConfigEntry<bool> _allowResizeEntry;
         private string _configPath = "";
+        /// <summary>主配置文件路径（BepInEx/config/DSPBlueprintOffset.cfg）：宠物测试钩子等透出用。</summary>
+        internal string ConfigPath { get { return _configPath; } }
 
         // ---------------- 快捷键 ----------------
         private KeyCode _mainKey = KeyCode.Alpha5;
@@ -330,6 +332,7 @@ namespace DSPBlueprintOffset
                 // 挂独立 MonoBehaviour 只为 Update() 分帧扫描步进，无快捷键
                 try { gameObject.AddComponent<OrbitCalcUI>(); }
                 catch (Exception ex) { LogToolboxWarning("OrbitCalcUI 挂载失败（戴森球设置页不可用）: " + ex.Message); }
+                // 4.7.2：机甲猫宠物拆分为独立模组 DSPMiaoPet（工具箱保持纯净工具集，猫功能移至 miaomiaodouyin-DSPMiaoPet）
                 try
                 {
                     _harmony = new Harmony("dsp.blueprintoffset");
@@ -349,6 +352,12 @@ namespace DSPBlueprintOffset
                 {
                     LogToolboxWarning("点击穿透防护挂载失败（不影响其它功能）：" + ex.Message);
                 }
+                // 4.7.3：Nebula 联机守卫——修复站拆除后客户端请求 UI 同步时 Nebula 的 storage 空引用（前缀守卫，未装 Nebula 自动跳过）
+                try { NebulaStationSyncGuard.Apply(_harmony); }
+                catch (Exception ex) { LogToolboxWarning("NebulaStationSyncGuard 接线失败（不影响其它功能）: " + ex.Message); }
+                // 4.7.4：UXAssist 联机守卫——修复客户端工厂 cargoTraffic 未就绪时 BeltSignalPatch 帧首 postfix 的空引用（前缀守卫，未装 UXAssist 自动跳过）
+                try { UXAssistBeltSignalGuard.Apply(_harmony); }
+                catch (Exception ex) { LogToolboxWarning("UXAssistBeltSignalGuard 接线失败（不影响其它功能）: " + ex.Message); }
 
                 // —— 合并版新增功能：无碰撞摆放 / 隐藏建筑模型 ——
                 // 独立 try：即便这一步失败也不影响其它功能，且日志会明确指出是哪一步出了问题
@@ -371,6 +380,7 @@ namespace DSPBlueprintOffset
                     AutoFogPenFeature.Init(_pluginConfig);    // 自动圈养黑雾（原独立模组 AutoFogPen 1.1.6 合并，Ctrl+Shift+Y 一键圈养阵）
                     InvincibleFeature.Init(_pluginConfig);    // 无敌开关（机甲无敌 + 玩家建筑无敌，仅 UI 开关）
             AutoRouteFeature.Init(_pluginConfig);     // 自动航路（原独立模组 DSPAutoRoute 合并，第 5 页签；无快捷键，见下方补丁挂载）
+            PetFeature.Init(_pluginConfig, Logger);   // 宠物系统（原独立模组 DSPMiaoPet 1.3.8 合并，第 6 页签；无独立浮窗/F8 热键，检测到独立版整体休眠让位）
                     if (_harmony != null)
                     {
                         try
@@ -430,7 +440,6 @@ namespace DSPBlueprintOffset
                             LogToolboxWarning("射线接收角度倍率补丁挂载失败：" + exGamma);
                         }
                     }
-                    AbnormalityGuard.Init(_pluginConfig);        // 屏蔽官方异常统计检查（隐藏功能，cfg 屏蔽异常检查/Enabled）
                     DispenserNreShield.TryInstall(_harmony, _pluginConfig);   // 补货器空引用护盾（SampleAndHoldSim×Nebula 组合兜底，3.6.19）
                     NebulaWreckageRespawnShield.TryInstall(_harmony, _pluginConfig);   // Nebula 死亡重生空引用护盾（Nebula 0.9.x 重生 prefix 不判空兜底，3.6.20）
                     LogToolbox("BuildFeatures：配置绑定完成（无碰撞摆放快捷键=" + BuildFeatures.GetHotkeyText(0) +
@@ -594,15 +603,6 @@ namespace DSPBlueprintOffset
                         catch (Exception exFD)
                         {
                             LogToolboxWarning("FilterDemolishFeature：筛选删除补丁挂载失败：" + exFD);
-                        }
-                        try
-                        {
-                            _harmony.PatchAll(typeof(AbnormalityGuard));
-                            LogToolbox("AbnormalityGuard：官方异常统计屏蔽补丁已挂载（TriggerAbnormality 前缀拦截 + 存档加载后清空已有异常记录）。");
-                        }
-                        catch (Exception exAG)
-                        {
-                            LogToolboxWarning("AbnormalityGuard：异常统计屏蔽补丁挂载失败：" + exAG);
                         }
                     }
                     else
@@ -949,7 +949,7 @@ namespace DSPBlueprintOffset
         /// <summary>历史默认高度（1000 / 1200 / 1104 / 1288 / 1048 / 1096）：只用于把用户没改过的旧默认值平滑升级到当前默认值。</summary>
         private static bool IsLegacyDefaultHeight(float h)
         {
-            return Mathf.Abs(h - 1000f) < 0.5f || Mathf.Abs(h - 1104f) < 0.5f || Mathf.Abs(h - 1200f) < 0.5f
+            return Mathf.Abs(h - 1000f) < 0.5f || Mathf.Abs(h - 1104f) < 0.5f || Mathf.Abs(h - 480f) < 0.5f
                 || Mathf.Abs(h - 1288f) < 0.5f || Mathf.Abs(h - 1048f) < 0.5f || Mathf.Abs(h - 1096f) < 0.5f;
         }
 
@@ -1670,15 +1670,16 @@ namespace DSPBlueprintOffset
             // 自动圈养黑雾（原 AutoFogPen 合并）：快捷键 Ctrl+Shift+Y 在机甲脚下一键摆放圈养阵
             AutoFogPenFeature.Tick();
 
-            // 屏蔽官方异常统计检查（隐藏功能）：存档加载后一次性清空异常记录（前缀补丁拦截新记录）
-            AbnormalityGuard.Tick();
-
             // 无敌开关（机甲无敌 + 玩家建筑无敌）：每帧补机甲原生 invincibleTicks；建筑无敌由补丁承接
             InvincibleFeature.Tick();
 
             // 蓝图快速偏移输出：蓝图框选模式 Alt+V 弹出 X/Y/Z 偏移框（回车=偏移+立即使用）
             BpQuickOffsetUse.Tick();
             BpQuickOffsetUse.UguiTickOffset(); // 偏移窗口 UGUI 每帧同步（UI/Mode=IMGUI 时自动空转）
+
+            // 宠物系统（4.8.0 合并自 DSPMiaoPet）：航行隐藏/测试钩子/方块战斗还击/UIHARNESS 心跳
+            // （调用序沿用独立版 MiaoPetPlugin.Update；浮窗与 F8 热键已丢弃，页面在工具箱「宠物」页签）
+            PetFeature.Tick();
 
             // 正在游戏内的文本框里打字时不响应快捷键（否则一次按键既开关窗口、又落进输入框）
             if (VFInput.inputing) return;
@@ -1710,6 +1711,7 @@ namespace DSPBlueprintOffset
             GiantMinerPlacerFeature.LateTick();
             OilBlueprintPlacerFeature.LateTick(); // 油井抽油蓝图逐井盖章（与大矿机并行）
             GlobalPowerGrid.LateTick(); // 4.4.9 全部摆放结束后统一算全局最少配电站电网（须在两个摆放 LateTick 之后）
+            PetFeature.LateTick(); // 宠物：帧尾再刷一次强制航行（同独立版 LateUpdate）
         }
 
         private void OnGUI()
@@ -1908,6 +1910,11 @@ namespace DSPBlueprintOffset
             }
             GUILayout.EndHorizontal();
             GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            GUI.backgroundColor = _uiTab == 5 ? new Color(0.41f, 0.75f, 0.47f) : new Color(0.75f, 0.55f, 0.75f);
+            if (GUILayout.Button(L10n.T("宠物", "Pets"), new GUILayoutOption[] { _optH26[0], GUILayout.Width(88f) }))
+            {
+                _uiTab = _uiTab == 5 ? 0 : 5;   // 4.8.0：宠物页签（合并自 DSPMiaoPet；再点一次切回偏移工具页）
+            }
             GUI.backgroundColor = _uiTab == 4 ? new Color(0.41f, 0.75f, 0.47f) : new Color(0.75f, 0.55f, 0.75f);
             if (GUILayout.Button(L10n.T("自动航路", "Auto Route"), new GUILayoutOption[] { _optH26[0], GUILayout.Width(88f) }))
             {
@@ -2488,6 +2495,11 @@ namespace DSPBlueprintOffset
             {
                 GUILayout.Label(L10n.T("（没有本功能创建的航路）", "(no routes created by this feature)"),
                     GUI.skin.label, Array.Empty<GUILayoutOption>());
+            }
+            else if (_uiTab == 5)
+            {
+            // ---------- 宠物页（4.8.0 合并自 DSPMiaoPet：无独立浮窗/F8 热键，配置并入主 cfg） ----------
+            PetTab.DrawImgui();
             }
             else
             {
@@ -3105,6 +3117,9 @@ namespace DSPBlueprintOffset
         private static RectTransform _ugTabRoute;        // 4.3.9 页签 4「自动航路」容器（tabRoutec）
         private static float _ugTabRouteH;               // 页签 4 内容高度
         private static UnityEngine.UI.Image _ugTabRouteBg;  // 页签 4 胶囊底（选中染绿）
+        private static RectTransform _ugTabPet;          // 4.8.0 页签 5「宠物」容器（tabPetc，合并自 DSPMiaoPet）
+        private static float _ugTabPetH;                 // 页签 5 内容高度
+        private static UnityEngine.UI.Image _ugTabPetBg;    // 页签 5 胶囊底（选中染绿）
         private static Text _ugBpDesc;                 // 蓝图描述行（镜像 _bpDesc）
         private static Text _ugOffsetSummary;          // 已偏移 N 次（镜像 _offsetSummary）
         private static Text _ugLastBounds;             // 包围盒提示（镜像 _lastBoundsText）
@@ -3138,7 +3153,8 @@ namespace DSPBlueprintOffset
         private static bool _ugSyncPending;            // 开窗/清零时把字段值写进输入框（防每帧覆盖用户输入）
 
         // 行内布局常量（固定 1.0 缩放；x=8 起排版，内容宽 464；行序对齐 IMGUI 版）
-        private const float UgX = 8f, UgW = 464f;
+        private const float UgX = 8f, UgW = 464f;   // 本页内容宽（窗口 480 - 左右留白）
+        private const float UgW1 = 884f;             // 快捷键页（900 宽）的内容宽
 
         /// <summary>构建一次窗口层级（480 宽；两个页签容器各自按行序绝对布局）。</summary>
         private static void EnsureUguiMain()
@@ -3171,9 +3187,10 @@ namespace DSPBlueprintOffset
                 _ugRoot.anchoredPosition = UguiHost.ScreenToCanvas(Screen.width * 0.5f, Screen.height * 0.5f);
                 UguiHost.ApplyWindowScale(_ugRoot);   // 全局界面缩放（UI/界面缩放，默认 0.9）
                 UguiKit.NewImage(_ugRoot, "bg", 0f, 0f, 480f, 640f, BpBgSprite(640), bgCol, UnityEngine.UI.Image.Type.Simple, true);
-
                 // 标题栏（拖动手柄）+ 标题文字 + 关闭钮
                 RectTransform title = UguiKit.NewRect(_ugRoot, "title", 0f, 0f, 480f, 28f);
+                title.anchorMin = new Vector2(0f, 1f); title.anchorMax = new Vector2(1f, 1f);
+                title.offsetMin = new Vector2(0f, title.offsetMin.y); title.offsetMax = new Vector2(0f, title.offsetMax.y);
                 UnityEngine.UI.Image titleBg = title.gameObject.AddComponent<UnityEngine.UI.Image>();
                 titleBg.color = new Color(0f, 0f, 0f, 0f);
                 titleBg.raycastTarget = true;                 // 拖动手柄必须可点
@@ -3182,6 +3199,13 @@ namespace DSPBlueprintOffset
                     .text = self.TitleText;
                 UguiKit.NewPill(title, "closeBtn", 440f, 3f, 32f, 22f, "×", 15, pill,
                     new Color(0.75f, 0.34f, 0.34f, 1f), f, () => { if (Instance != null) Instance._showWindow = false; });
+                RectTransform cbRt = title.Find("closeBtn") as RectTransform;
+                if (cbRt != null)
+                {
+                    cbRt.anchorMin = new Vector2(1f, 1f); cbRt.anchorMax = new Vector2(1f, 1f);
+                    cbRt.pivot = new Vector2(1f, 1f);
+                    cbRt.anchoredPosition = new Vector2(-6f, -3f);   // 关闭按钮贴窗口右缘（随宽度浮动）
+                }
 
                 // 署名行（与 IMGUI 版 AuthorLineText 同源）
                 UguiKit.NewText(_ugRoot, "author", UgX, 30f, UgW, 18f, 12, new Color(0.75f, 0.75f, 0.75f),
@@ -3199,18 +3223,22 @@ namespace DSPBlueprintOffset
                     new Color(0.4f, 0.4f, 0.45f, 1f), f, () => { if (Instance != null) Instance._uiTab = 1; });
                 UguiKit.NewPill(_ugRoot, "tabRoute", 362f, 52f, 110f, 26f, L10n.T("自动航路", "Auto Route"), 12, pill,
                     new Color(0.4f, 0.4f, 0.45f, 1f), f, () => { if (Instance != null) Instance._uiTab = 4; });
-                // 第二行：快捷键和功能开关（8 个字，独占一行给足宽度）
-                UguiKit.NewPill(_ugRoot, "tab2", UgX, 82f, 110f, 26f, tabs[2], 12, pill,
+                // 第二行：宠物（4.8.0，按用户要求放在「快捷键和功能开关」左边）+ 快捷键和功能开关
+                UguiKit.NewPill(_ugRoot, "tabPet", UgX, 82f, 110f, 26f, L10n.T("宠物", "Pets"), 12, pill,
+                    new Color(0.4f, 0.4f, 0.45f, 1f), f, () => { if (Instance != null) Instance._uiTab = 5; });
+                UguiKit.NewPill(_ugRoot, "tab2", 126f, 82f, 110f, 26f, tabs[2], 12, pill,
                     new Color(0.4f, 0.4f, 0.45f, 1f), f, () => { if (Instance != null) Instance._uiTab = 2; });
                 Transform tg0 = _ugRoot.Find("tab0");
                 Transform tgF = _ugRoot.Find("tabFarm");
                 Transform tgO = _ugRoot.Find("tabOrbit");
                 Transform tgR = _ugRoot.Find("tabRoute");
+                Transform tgP = _ugRoot.Find("tabPet");
                 Transform tg2 = _ugRoot.Find("tab2");
                 _ugTab0Bg = tg0 != null ? tg0.GetComponent<UnityEngine.UI.Image>() : null;
                 _ugTabFarmBg = tgF != null ? tgF.GetComponent<UnityEngine.UI.Image>() : null;
                 _ugTabOrbitBg = tgO != null ? tgO.GetComponent<UnityEngine.UI.Image>() : null;
                 _ugTabRouteBg = tgR != null ? tgR.GetComponent<UnityEngine.UI.Image>() : null;
+                _ugTabPetBg = tgP != null ? tgP.GetComponent<UnityEngine.UI.Image>() : null;
                 _ugTab2Bg = tg2 != null ? tg2.GetComponent<UnityEngine.UI.Image>() : null;
                 }
                 catch (Exception ex)
@@ -3226,6 +3254,8 @@ namespace DSPBlueprintOffset
             if (_ugTab1 != null) UnityEngine.Object.Destroy(_ugTab1.gameObject);
             if (_ugTabFarm != null) UnityEngine.Object.Destroy(_ugTabFarm.gameObject);   // 4.2.53 页签 3
             if (_ugTabRoute != null) UnityEngine.Object.Destroy(_ugTabRoute.gameObject);  // 4.3.9 页签 4
+            if (_ugTabPet != null) UnityEngine.Object.Destroy(_ugTabPet.gameObject);  // 4.8.0 页签 5
+            PetTab.Forget();   // 宠物页控件随容器销毁：丢引用防悬空（页签重建共用路径）
             // UI 同步集合必须在两页构建之前清空重建：页签0 的 UgSegRow 先于页签1 执行，
             // 旧版只在 BuildUgTab1 里 new 这些集合 → 首次打开时 _ugSegs 还是 null，
             // UgSegRow::_ugSegs.Add 抛 NRE，整个 UGUI 窗口回退 IMGUI（3.2.5 修复）。
@@ -3267,14 +3297,22 @@ namespace DSPBlueprintOffset
                 LogToolbox("[UI诊断] 阶段C3（页签4自动航路内容）异常: " + ex.Message + "\n" + ex.StackTrace);
                 throw;
             }
+            float hPet;
+            try { hPet = BuildUgTabPet(f, pill); }
+            catch (Exception ex)
+            {
+                LogToolbox("[UI诊断] 阶段C4（页签5宠物内容）异常: " + ex.Message + "\n" + ex.StackTrace);
+                throw;
+            }
             _ugTab0H = h0;
             _ugTabOrbitH = hOrb;
             _ugTab1H = h1;
             _ugTabFarmH = hFarm;
             _ugTabRouteH = hRoute;
+            _ugTabPetH = hPet;
             float top = 112f;   // 4.3.9：页签胶囊改成两行，内容整体下移到第二行胶囊下方
             // 窗口高度跟当前页签内容走：另一页更高时不再在底部留空白
-            _ugRoot.sizeDelta = new Vector2(480f, top + UgTabContentHeight(self._uiTab) + 8f);
+            _ugRoot.sizeDelta = new Vector2(UgWinW(self._uiTab), top + UgTabContentHeight(self._uiTab) + 8f);
             RectTransform bgRt = _ugRoot.Find("bg") as RectTransform;
             if (bgRt != null)
             {
@@ -3316,12 +3354,15 @@ namespace DSPBlueprintOffset
             get { BlueprintOffsetPlugin i = Instance; return i != null ? i.EffScale : 1f; }
         }
 
-        internal static float UgHeader(Transform parent, float y, string zh, string en, Font font)
+        /// <summary>主窗口宽度随页签变化：只有「快捷键和功能开关」页用 900 宽，其余页保持 480。</summary>
+        internal static float UgWinW(int tab) { return tab == 2 ? 900f : 480f; }
+
+        internal static float UgHeader(Transform parent, float y, string zh, string en, Font font, float w = 480f)
         {
             // 底条：sprite=null 的 Image 即实心方块；颜色与 IMGUI 标题条一致 #8A8A92，铺满窗口内容宽
-            UguiKit.NewImage(parent, "hdb" + y, 0f, y, 480f, 20f, null,
+            UguiKit.NewImage(parent, "hdb" + y, 0f, y, w, 20f, null,
                 new Color32(138, 138, 146, 255), UnityEngine.UI.Image.Type.Simple, false);
-            UguiKit.NewText(parent, "hd" + y, UgX, y, UgW, 20f, 14, new Color32(255, 235, 80, 255),
+            UguiKit.NewText(parent, "hd" + y, UgX, y, w - 16f, 20f, 14, new Color32(255, 235, 80, 255),
                 TextAnchor.MiddleLeft, true, font, true).text = L10n.T(zh, en);
             return y + 24f;
         }
@@ -3603,6 +3644,15 @@ namespace DSPBlueprintOffset
             return h;
         }
 
+        /// <summary>页签 5「宠物」（4.8.0 合并自 DSPMiaoPet）：内容由 PetTab 建；这里只负责容器。</summary>
+        private static float BuildUgTabPet(Font f, UnityEngine.Sprite pill)
+        {
+            _ugTabPet = UguiKit.NewRect(_ugRoot, "tabPetc", 0f, 112f, 480f, 100f);
+            float h = PetTab.BuildPage(_ugTabPet, f, pill);
+            _ugTabPet.sizeDelta = new Vector2(480f, h);
+            return h;
+        }
+
         /// <summary>当前页签的内容高度（窗口高度 = 112 + 内容高 + 8）。</summary>
         private static float UgTabContentHeight(int tab)
         {
@@ -3610,21 +3660,59 @@ namespace DSPBlueprintOffset
             if (tab == 1) return _ugTabOrbitH;
             if (tab == 3) return _ugTabFarmH;
             if (tab == 4) return _ugTabRouteH;
+            if (tab == 5) return _ugTabPetH;
             return _ugTab1H;
         }
 
+        /// <summary>窄版标题条（双列布局用）：只铺一列宽。</summary>
+        private static float UgHeaderCol(RectTransform parent, float x, float y, float w, string zh, string en, Font font)
+        {
+            UguiKit.NewImage(parent, "hdbc" + x + "_" + y, x - 8f, y, w + 16f, 20f, null,
+                new Color32(138, 138, 146, 255), UnityEngine.UI.Image.Type.Simple, false);
+            UguiKit.NewText(parent, "hdc" + x + "_" + y, x, y, w, 20f, 13, new Color32(255, 235, 80, 255),
+                TextAnchor.MiddleLeft, true, font, true).text = L10n.T(zh, en);
+            return y + 24f;
+        }
+
+        /// <summary>双列版开关行：标签按 EstTextWidth 估算行数自动换行（不再 best-fit 缩成 8 号字）。</summary>
+        private static float UgToggleRowCol(RectTransform parent, float x, float y, float w, Font font, string label,
+            Func<bool> get, Action<bool> set)
+        {
+            float lw = w - 26f;
+            int lines = Mathf.Max(1, Mathf.CeilToInt(EstTextWidth(label, 12f) / Mathf.Max(lw - 8f, 1f)));
+            float h = Mathf.Max(22f, lines * 15f + 7f);
+            UnityEngine.UI.Toggle tg = UguiKit.NewToggle(parent, "tgc" + x + "_" + y, x, y, 16f, label, lw, 12,
+                new Color(0.9f, 0.9f, 0.9f), font, get(), v => set(v));
+            Text lb = tg.transform.Find("label") != null ? tg.transform.Find("label").GetComponent<Text>() : null;
+            if (lb != null)
+            {
+                lb.resizeTextForBestFit = false;                      // 关掉 best-fit：双列窄行里缩到 8 号字没法看
+                lb.horizontalOverflow = HorizontalWrapMode.Wrap;      // 改自动换行，按估算行数给足高度
+                RectTransform lrt = lb.rectTransform;
+                lrt.sizeDelta = new Vector2(lw, h);
+            }
+            _ugToggles.Add(tg);
+            _ugToggleGets.Add(get);
+            return y + h + 2f;
+        }
+
+        /// <summary>页签 2：快捷键 + 功能开关（4.7.0 双列布局：左列=快捷键修改，右列=功能开关；
+        /// 1080p 单列纵向溢出屏幕，双列后高度约减半；行序与 IMGUI 版 DrawHotkeySettings 对应不变）。</summary>
         private static float BuildUgTab1(Font f, UnityEngine.Sprite pill)
         {
             BlueprintOffsetPlugin self = Instance;
-            _ugTab1 = UguiKit.NewRect(_ugRoot, "tab1c", 0f, 112f, 480f, 100f);
+            _ugTab1 = UguiKit.NewRect(_ugRoot, "tab1c", 0f, 112f, UgWinW(2), 100f);
             RectTransform c = _ugTab1;
-            float y = 0f;
             // 集合初始化已上移到 EnsureUguiMain（页签0 先构建；此处若重复 new 会把页签0 已加进去的条目清掉）
 
-            // —— 快捷键修改页（数据源 = HotkeyHub.Entries，与 IMGUI 版 DrawHotkeySettings 同一循环）——
+            const float colW = 352f;   // 双列：每列 352px（右列累计右移 72px：6 + 440 + 102 + 352 + 6 = 900）
+            const float lx = 6f, rx = 542f;
+            float ly = 0f, ry = 0f;
+
+            // ============ 左列：快捷键修改 ============
             // UGUI 版交互：点「修改」→ 该行文本变「按任意键…」→ UguiTickMain 捕获主键+修饰键 → TrySet 写 cfg。
-            y = UgHeader(c, y, "── 快捷键修改（点【修改】后输入新的按键--点【应用】完成修改）──",
-                "── Hotkeys (click Edit, type the new keys -- click Apply to finish) ──", f);
+            ly = UgHeaderCol(c, lx, ly, colW, "快捷键修改（点【修改】后按键，【应用】完成）",
+                "Hotkeys (click Edit, press keys, Apply)", f);
             DSPMiaoToolbox.HotkeyHub.Entry[] entries = DSPMiaoToolbox.HotkeyHub.Entries;
             _ugHkTexts = entries == null ? new Text[0] : new Text[entries.Length];
             if (entries != null)
@@ -3632,22 +3720,23 @@ namespace DSPBlueprintOffset
                 for (int i = 0; i < entries.Length; i++)
                 {
                     DSPMiaoToolbox.HotkeyHub.Entry e = entries[i];
-                    float labelW = e.Label != null && e.Label.Length > 9 ? 200f : 130f;
-                    UguiKit.NewText(c, "hk" + i, UgX, y, labelW, 22f, 13, Color.white,
-                        TextAnchor.MiddleLeft, false, f).text = L10n.T(e.Label, e.LabelEn);
-                    _ugHkTexts[i] = UguiKit.NewText(c, "hkv" + i, UgX + labelW + 4f, y, 160f, 22f, 13,
-                        new Color(0.75f, 0.9f, 1f), TextAnchor.MiddleLeft, false, f);
+                    // 行高 32：标签最长约 14 个字，108px 宽 12 号字自动换行成两行也放得下
+                    UguiKit.NewText(c, "hk" + i, lx, ly, 176f, 30f, 12, Color.white,
+                        TextAnchor.MiddleLeft, true, f).text = L10n.T(e.Label, e.LabelEn);
+                    _ugHkTexts[i] = UguiKit.NewText(c, "hkv" + i, lx + 180f, ly, 252f, 30f, 12,
+                        new Color(0.75f, 0.9f, 1f), TextAnchor.MiddleLeft, true, f);
                     _ugHkTexts[i].text = e.GetText();
                     int idx = i;   // 闭包捕获
-                    UguiKit.NewPill(c, "hkb" + i, 400f, y + 1f, 64f, 20f, L10n.T("修改", "Edit"), 12, pill,
+                    UguiKit.NewPill(c, "hkb" + i, lx + 436f, ly + 6f, 40f, 20f, L10n.T("修改", "改"), 11, pill,
                         BlueprintOffsetPlugin.ApplyGreen, f, () => { HkButtonClicked(idx); });
-                    y += 24f;
+                    ly += 32f;
                 }
             }
-            y += 4f;
+            ly += 4f;
 
-            // —— 功能开关行（数据源 = IMGUI 版同一批 cfg getter/setter，逐行对应 DrawWindow/DrawHotkeySettings）——
-            y = UgToggleRow(c, y, f, L10n.T("回归线传送带间距（省料间距，快捷键 F9）", "Tropic belt spacing (material-saving spacing, hotkey F9)"),
+            // ============ 右列：功能开关 ============
+            ry = UgHeaderCol(c, rx, ry, colW, "功能开关", "Feature toggles", f);
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("回归线传送带间距（省料间距，快捷键 F9）", "Tropic belt spacing (hotkey F9)"),
                 () => TropicBeltSpacing.ModConfig.EnableSpacing != null && TropicBeltSpacing.ModConfig.EnableSpacing.Value, v =>
                 {
                     if (TropicBeltSpacing.ModConfig.EnableSpacing == null) return;
@@ -3656,54 +3745,49 @@ namespace DSPBlueprintOffset
                     Instance._status = L10n.T("回归线传送带间距已" + (v ? "开启" : "关闭") + "（已写入 TropicBeltSpacing.cfg）",
                         "Belt spacing turned " + (v ? "ON" : "OFF") + " (saved to TropicBeltSpacing.cfg)");
                 });
-            y = UgToggleRow(c, y, f, L10n.T("拉传送带时按住 Shift 锁定层高 + 不吸附同 Z 传送带",
-                    "Hold Shift while pulling belts: keep height + no same-Z snapping"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("拉传送带按 Shift 锁层高+不吸附", "Hold Shift: belt keeps height, no snap"),
                 () => BuildFeatures.BeltKeepHeightEnable != null && BuildFeatures.BeltKeepHeightEnable.Value,
                 v => BuildFeatures.SetBeltKeepHeight(v));
-            y = UgToggleRow(c, y, f, L10n.T("星球指北针（紫色 N 指向北极）", "Planet compass (purple N points to the pole)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("星球指北针（紫色 N 指向北极）", "Planet compass (N to the pole)"),
                 () => BuildFeatures.CompassEnable != null && BuildFeatures.CompassEnable.Value,
                 v => BuildFeatures.SetCompassEnable(v));
-            y = UgToggleRow(c, y, f, L10n.T("星球电力显示（发电性能/实时耗电数字）", "Stats overlay (power gen/consumption + favorites rows)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("星球电力显示（发电/耗电数字）", "Stats overlay (power numbers)"),
                 () => BuildFeatures.PowerDisplayEnable != null && BuildFeatures.PowerDisplayEnable.Value, v =>
                 {
                     BuildFeatures.SetPowerDisplay(v);
                     Instance._status = L10n.T("星球电力显示已" + (v ? "开启" : "关闭") + "（已写入 cfg）",
                         "Stats overlay turned " + (v ? "ON" : "OFF") + " (cfg saved)");
                 });
-            y = UgToggleRow(c, y, f, L10n.T("建造秒完成（按背包判定：有料秒建成，缺料白影等待）",
-                    "Instant build (auto-refill missing items, finish instantly)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("建造秒完成（有料秒建成）", "Instant build (finish instantly)"),
                 () => InstantBuildFeature.Enabled, v =>
                 {
                     InstantBuildFeature.SetEnable(v);
                     Instance._status = L10n.T("建造秒完成已" + (v ? "开启" : "关闭") + "（已写入 cfg）",
                         "Instant build turned " + (v ? "ON" : "OFF") + " (cfg saved)");
                 });
-            y = UgToggleRow(c, y, f, L10n.T("建造师模式（免费建造不扣物品）", "Builder mode (free building, no item cost)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("建造师模式（免费建造）", "Builder mode (free building)"),
                 () => BuildFeatures.BuilderModeEnable != null && BuildFeatures.BuilderModeEnable.Value,
                 v => BuildFeatures.SetBuilderMode(v));
-            y = UgToggleRow(c, y, f, L10n.T("传送带切割（悬停传送带按快捷键切割）", "Belt cutter (hover a belt, press hotkey to cut)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("传送带切割（悬停按快捷键）", "Belt cutter (hover + hotkey)"),
                 () => BuildFeatures.BeltCutEnable != null && BuildFeatures.BeltCutEnable.Value,
                 v => BuildFeatures.SetBeltCutEnable(v));
-            y = UgToggleRow(c, y, f, L10n.T("分拣器伸入（连建筑按住快捷键向建筑滑0.27格）",
-                    "Sorter advance (hold hotkey while connecting: slide 0.27 grid)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("分拣器伸入（连接时滑 0.27 格）", "Sorter advance (slide 0.27 grid)"),
                 () => BuildFeatures.InserterAdvanceOn, v => BuildFeatures.SetInserterAdvance(v));
-            y = UgToggleRow(c, y, f, L10n.T("批量拿取传送带货物（按住 Shift+Ctrl 左键拿取含上游货物）",
-                    "Belt cargo grab (hold Shift+Ctrl, left-click a belt to grab its and upstream cargo)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("批量拿取传送带货物（Shift+Ctrl）", "Belt cargo grab (Shift+Ctrl)"),
                 () => BeltGrabFeature.GetEnable(), v => BeltGrabFeature.SetEnable(v));
 
-            // 自动研究队列开关（重制版，与 IMGUI 版同一 getter/setter；独立版在装时自动休眠不显示）
+            // 自动研究队列开关（独立版在装时自动休眠不显示）+ 一键重排
             if (!AutoResearchQueueFeature.Asleep)
             {
-                y = UgToggleRow(c, y, f, L10n.T("自动研究队列（前置优先、材料链自动回退、分层排队，自动补满研究队列，快捷键开关）",
-                        "Auto research queue (prereq-first, material-chain fallback, tiered auto-fill of the research queue; hotkey toggles)"),
+                ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("自动研究队列（前置优先、分层排队）",
+                        "Auto research queue (prereq-first, tiered)"),
                     () => AutoResearchQueueFeature.GetEnable(), v =>
                     {
                         AutoResearchQueueFeature.SetEnable(v);
                         Instance._status = L10n.T("自动研究队列已" + (v ? "开启" : "关闭") + "（已写入 cfg）",
                             "Auto research queue turned " + (v ? "ON" : "OFF") + " (cfg saved)");
                     });
-                // 一键重排：清空队列后由重制版引擎立即按 前置优先→材料链→分层 重新填满全部队列格
-                UguiKit.NewPill(c, "atqResort", UgX, y, 150f, 24f, L10n.T("一键重排队列", "Re-sort queue"), 13, pill,
+                UguiKit.NewPill(c, "atqResort", rx, ry, colW, 24f, L10n.T("一键重排队列", "Re-sort queue"), 13, pill,
                     BlueprintOffsetPlugin.ApplyGreen, f, () =>
                     {
                         int rn = AutoResearchQueueFeature.ResortAll();
@@ -3712,14 +3796,14 @@ namespace DSPBlueprintOffset
                                 "Queue re-sorted by the remastered rules: " + rn + " queued (prereq-first, material-chain fallback, blue→red→yellow→purple→green→white)")
                             : L10n.T("重排失败：请先进入游戏存档", "Re-sort failed: load a save first");
                     });
-                y += 28f;
+                ry += 28f;
             }
 
-            // 自动圈养黑雾开关（原 AutoFogPen 合并，与 IMGUI 版同一 getter/setter；独立版在装时自动休眠不显示）
+            // 自动圈养黑雾开关（独立版在装时自动休眠不显示）
             if (!AutoFogPenFeature.Asleep)
             {
-                y = UgToggleRow(c, y, f, L10n.T("自动圈养黑雾（Ctrl+Shift+Y 一键圈养阵：信标+感应塔供电网+激光塔环）",
-                        "Dark-fog ranch (Ctrl+Shift+Y builds the lure ring: signal tower + pylon grid + laser ring)"),
+                ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("自动圈养黑雾（Ctrl+Shift+Y 一键阵）",
+                        "Dark-fog ranch (Ctrl+Shift+Y)"),
                     () => AutoFogPenFeature.GetEnable(), v =>
                     {
                         AutoFogPenFeature.SetEnable(v);
@@ -3728,28 +3812,23 @@ namespace DSPBlueprintOffset
                     });
             }
 
-            // 讯息领取冷却立即完成（与 IMGUI 版同一 getter/setter，默认开）
-            y = UgToggleRow(c, y, f, L10n.T("讯息领取冷却立即完成（靠近宇宙讯息后无需等约 1 小时冷却，直接领取装饰）",
-                    "Instant message reward (skip the ~1 h cooldown after approaching a cosmic message and grab the decoration right away)"),
+            // 讯息冷却立即完成
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("讯息领取冷却立即完成", "Instant message reward"),
                 () => CosmicMsgGuideFeature.GetClearCooldown(), v =>
                 {
                     CosmicMsgGuideFeature.SetClearCooldown(v);
                     Instance._status = L10n.T("讯息领取冷却立即完成已" + (v ? "开启" : "关闭") + "（已写入 cfg）",
                         "Instant message reward turned " + (v ? "ON" : "OFF") + " (cfg saved)");
                 });
-            // 一键领取全部讯息装饰（调用原版 TryCollectDecoration，ignoreDistance=true 全银河领取）
-            // 同行左侧 = 星图常亮开关（仅对已找到的讯息生效，与 cfg「星图常亮显示已找到讯息」同源）
-            UnityEngine.UI.Toggle cmgSaTg = UguiKit.NewToggle(c, "cmgSa", UgX, y, 16f,
-                L10n.T("星图常亮（已找到的讯息按原版标记常亮）", "Starmap always-on (found messages keep the vanilla marker)"),
-                UgW - 186f, 13, new Color(0.9f, 0.9f, 0.9f), f, CosmicMsgGuideFeature.GetStarmapAlways(), v =>
+            // 星图常亮 + 一键领取全部讯息装饰（开关一行，按钮下一行铺满列宽）
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("星图常亮（已找到的讯息常亮）", "Starmap always-on"),
+                () => CosmicMsgGuideFeature.GetStarmapAlways(), v =>
                 {
                     CosmicMsgGuideFeature.SetStarmapAlways(v);
                     Instance._status = L10n.T("星图常亮已" + (v ? "开启" : "关闭") + "（已写入 cfg）",
                         "Starmap always-on turned " + (v ? "ON" : "OFF") + " (cfg saved)");
                 });
-            _ugToggles.Add(cmgSaTg);
-            _ugToggleGets.Add(() => CosmicMsgGuideFeature.GetStarmapAlways());
-            UguiKit.NewPill(c, "cmgCollectAll", UgX + UgW - 176f, y, 176f, 24f, L10n.T("一键领取全部讯息/装饰品", "Collect all messages & decorations"), 13, pill,
+            UguiKit.NewPill(c, "cmgCollectAll", rx, ry, colW, 24f, L10n.T("一键领取全部讯息/装饰品", "Collect all messages & decorations"), 12, pill,
                 BlueprintOffsetPlugin.ApplyGreen, f, () =>
                 {
                     int n = CosmicMsgGuideFeature.CollectAllDecorations();
@@ -3758,28 +3837,25 @@ namespace DSPBlueprintOffset
                             "Collected decoration rewards from " + n + " message(s)/decoration(s) (click again to collect repeatedly while cooldown is zeroed)")
                         : L10n.T("领取失败：请先进入游戏存档", "Collect failed: load a save first");
                 });
-            y += 28f;
+            ry += 28f;
 
-            // 蓝图回归线自由摆放（BPTropicFree）：小标题 + 总开关 + 两个子开关（与 IMGUI 版同源）
-            y = UgHeader(c, y, "── 蓝图回归线自由摆放（BPTropicFree）──", "── Free placement across tropics (BPTropicFree) ──", f);
-            y = UgToggleRow(c, y, f, L10n.T("蓝图回归线自由摆放（快捷键开关，默认Alt+U）",
-                    "Free placement across tropics (toggle hotkey, default Alt+U)"),
+            // 蓝图回归线自由摆放（BPTropicFree）：小标题 + 总开关 + 两个子开关
+            ry = UgHeaderCol(c, rx, ry, colW, "蓝图回归线自由摆放", "Free placement across tropics", f);
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("回归线自由摆放（快捷键 Alt+U）", "Free placement (Alt+U)"),
                 () => BPTropicFree.TropicFreeFeature.Enabled, v =>
                 {
                     BPTropicFree.TropicFreeFeature.SetEnable(v);
                     Instance._status = L10n.T("蓝图回归线自由摆放已" + (v ? "开启" : "关闭") + "（已写入 BPTropicFree.cfg）",
                         "Free placement turned " + (v ? "ON" : "OFF") + " (saved to BPTropicFree.cfg)");
                 });
-            y = UgToggleRow(c, y, f, L10n.T("无视回归线（放行45~48与平台越界、跳过吸附）",
-                    "Ignore tropic limits (allow 45~48, platform bounds, skip snapping)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("无视回归线（放行45~48与平台越界）", "Ignore tropic limits (45~48, platform)"),
                 () => BPTropicFree.TropicFreeFeature.IgnoreLimits, v =>
                 {
                     BPTropicFree.TropicFreeFeature.SetIgnoreLimits(v);
                     Instance._status = L10n.T("无视回归线限制已" + (v ? "开启" : "关闭") + "（已写入 BPTropicFree.cfg）",
                         "Ignore-limits turned " + (v ? "ON" : "OFF") + " (saved to BPTropicFree.cfg)");
                 });
-            y = UgToggleRow(c, y, f, L10n.T("锁死蓝图大小（刚性摆放，纬度1/cos补偿）",
-                    "Lock blueprint size (rigid placement, 1/cos latitude compensation)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("锁死蓝图大小（刚性摆放）", "Lock blueprint size (rigid)"),
                 () => BPTropicFree.TropicFreeFeature.UniformGrid, v =>
                 {
                     BPTropicFree.TropicFreeFeature.SetUniformGrid(v);
@@ -3787,9 +3863,8 @@ namespace DSPBlueprintOffset
                         "Lock-size turned " + (v ? "ON" : "OFF") + " (saved to BPTropicFree.cfg)");
                 });
 
-            // 大矿机卫星配电站自动配套（DrawHotkeySettings 里的开关行，同一 getter/setter）
-            y = UgToggleRow(c, y, f, L10n.T("大矿机旁自动摆放卫星配电站（全球摆完自动配套，可在配置文件关）",
-                    "Auto satellite substation next to placed giant miners (placed after the global sweep; can be disabled in the config file)"),
+            // 大矿机卫星配电站自动配套
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("大矿机旁自动摆卫星配电站", "Auto satellite substation by giant miners"),
                 () => GiantMinerPlacerFeature.GetAutoPowerStation(), v =>
                 {
                     GiantMinerPlacerFeature.SetAutoPowerStation(v);
@@ -3797,17 +3872,15 @@ namespace DSPBlueprintOffset
                         "Giant miner auto satellite substation turned " + (v ? "ON" : "OFF") + " (applies to the next sweep)");
                 });
 
-            // —— 无敌开关（机甲 + 玩家建筑，同一 getter/setter，立即生效）——
-            y = UgToggleRow(c, y, f, L10n.T("机甲无敌（免疫环境/敌人/撞击伤害，取消勾选立即恢复）",
-                    "Mecha invincible (immune to environment/enemy/impact damage; untick to restore immediately)"),
+            // 无敌开关（机甲 + 玩家建筑，立即生效）
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("机甲无敌（取消勾选立即恢复）", "Mecha invincible (untick to restore)"),
                 () => InvincibleFeature.GetMecha(), v =>
                 {
                     InvincibleFeature.SetMecha(v);
                     Instance._status = L10n.T("机甲无敌已" + (v ? "开启" : "关闭") + "（立即生效）",
                         "Mecha invincible turned " + (v ? "ON" : "OFF") + " (effective immediately)");
                 });
-            y = UgToggleRow(c, y, f, L10n.T("建筑无敌（玩家建筑免疫伤害，黑雾建筑照常可打）",
-                    "Building invincible (player buildings immune; dark fog buildings can still be attacked)"),
+            ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("建筑无敌（黑雾建筑照常可打）", "Building invincible (fog still attackable)"),
                 () => InvincibleFeature.GetBuilding(), v =>
                 {
                     InvincibleFeature.SetBuilding(v);
@@ -3819,8 +3892,7 @@ namespace DSPBlueprintOffset
             DSPBPColliderSnap.BPColliderSnapPlugin snap = DSPBPColliderSnap.BPColliderSnapPlugin.Instance;
             if (snap != null)
             {
-                y = UgToggleRow(c, y, f, L10n.T("碰撞盒对齐（蓝图拖拽紧贴+磁吸+解锁复制上限）",
-                        "Collider snap (drag align + magnet + copy limit unlock)"),
+                ry = UgToggleRowCol(c, rx, ry, colW, f, L10n.T("碰撞盒对齐（紧贴+磁吸+复制上限）", "Collider snap (align+magnet+limit)"),
                     () => snap != null && snap.GetEnableSnap(), v =>
                     {
                         DSPBPColliderSnap.BPColliderSnapPlugin s2 = DSPBPColliderSnap.BPColliderSnapPlugin.Instance;
@@ -3829,10 +3901,10 @@ namespace DSPBlueprintOffset
                         Instance._status = L10n.T("碰撞盒对齐已" + (v ? "开启" : "关闭") + "（已写入 DSPBPColliderSnap.cfg）",
                             "Collider snap turned " + (v ? "ON" : "OFF") + " (saved to DSPBPColliderSnap.cfg)");
                     });
-                UguiKit.NewText(c, "dl", UgX, y, 130f, 24f, 13, Color.white, TextAnchor.MiddleLeft, false, f)
-                    .text = L10n.T("蓝图拖拽复制上限", "Drag copy limit");
-                _ugDragLimit = UgInputCore(c, "dlf", UgX + 134f, y, 120f, 22f, f, s => { });
-                UguiKit.NewPill(c, "dlb", 262f, y, 64f, 22f, L10n.T("应用", "Apply"), 12, pill,
+                UguiKit.NewText(c, "dl", rx, ry, 96f, 24f, 12, Color.white, TextAnchor.MiddleLeft, false, f)
+                    .text = L10n.T("拖拽复制上限", "Copy limit");
+                _ugDragLimit = UgInputCore(c, "dlf", rx + 100f, ry, 66f, 22f, f, s => { });
+                UguiKit.NewPill(c, "dlb", rx + 170f, ry, 52f, 22f, L10n.T("应用", "OK"), 12, pill,
                     BlueprintOffsetPlugin.ApplyGreen, f, () =>
                     {
                         DSPBPColliderSnap.BPColliderSnapPlugin s2 = DSPBPColliderSnap.BPColliderSnapPlugin.Instance;
@@ -3850,15 +3922,19 @@ namespace DSPBlueprintOffset
                                 "Invalid count: \"" + (_ugDragLimit != null ? _ugDragLimit.text : "") + "\" (enter an integer between 15 and 255)");
                         }
                     });
-                y += 26f;
+                ry += 26f;
             }
 
-            // ==== 气态采集站全球自动摆放（原 DSPGasCollectorPlacer 合并；无快捷键，控件直接放在本页）====
-            y = UgHeader(c, y, "气态采集站全球摆放（气巨星 / 冰巨星）", "Orbital collector auto-placement (gas / ice giants)", f);
-            UguiKit.NewText(c, "gasdesc", UgX, y, UgW, 30f, 12, new Color(0.8f, 0.85f, 0.9f),
+            // ==== 两列之下的全宽区：气态采集站 + 重置快捷键 + 状态行 ====
+            float y = Mathf.Max(ly, ry);
+            for (float dy = 0f; dy < y; dy += 12f)   // 列分界白色虚线：2px 宽、6 显 6 隐
+                UguiKit.NewImage(c, "dash" + dy.ToString("0"), rx - 24f, dy, 2f, 6f, null,
+                    new Color(1f, 1f, 1f, 0.55f), UnityEngine.UI.Image.Type.Simple, false);
+            y = UgHeader(c, y, "气态采集站全球摆放（气巨星 / 冰巨星）", "Orbital collector auto-placement (gas / ice giants)", f, UgW1);
+            UguiKit.NewText(c, "gasdesc", UgX, y, UgW1, 30f, 12, new Color(0.8f, 0.85f, 0.9f),
                 TextAnchor.UpperLeft, true, f).text = L10n.T(
-                "在当前气态巨星轨道上按球面均匀点位摆放采集站虚影，由建造无人机送料组装；无快捷键，用下方按钮操作。",
-                "Place collector ghosts on evenly-spaced orbital points of the current gas giant; drones deliver materials. No hotkey — use the buttons below.");
+                "在当前气态巨星轨道上按球面均匀点位摆放采集站虚影，由建造无人机送料组装。",
+                "Place collector ghosts on evenly-spaced orbital points of the current gas giant; drones deliver materials.");
             y += 32f;
 
             UguiKit.NewText(c, "gasl", UgX, y, 130f, 24f, 13, Color.white, TextAnchor.MiddleLeft, false, f)
@@ -3891,15 +3967,15 @@ namespace DSPBlueprintOffset
                 });
             Transform gasBtnLabel = _ugGasBtn.transform.Find("label");
             _ugGasBtnText = gasBtnLabel != null ? gasBtnLabel.GetComponent<Text>() : null;
-            _ugGasHint = UguiKit.NewText(c, "gashint", UgX + 118f, y, UgW - 118f, 24f, 12,
+            _ugGasHint = UguiKit.NewText(c, "gashint", UgX + 118f, y, UgW1 - 118f, 24f, 12,
                 new Color(0.7f, 0.9f, 0.7f), TextAnchor.MiddleLeft, true, f);
             y += 28f;
-            _ugGasStatus = UguiKit.NewText(c, "gasstatus", UgX, y, UgW, 20f, 12,
+            _ugGasStatus = UguiKit.NewText(c, "gasstatus", UgX, y, UgW1, 20f, 12,
                 new Color(1f, 0.85f, 0.4f), TextAnchor.MiddleLeft, true, f);
             y += 24f;
 
             // —— 重置所有快捷键：全部恢复出厂默认并写回各自 cfg（页签最下面，与 IMGUI 同一入口）——
-            UguiKit.NewPill(c, "rkall", UgX, y, UgW, 24f, L10n.T("重置所有快捷键", "Reset all hotkeys"), 13,
+            UguiKit.NewPill(c, "rkall", UgX, y, UgW1, 24f, L10n.T("重置所有快捷键", "Reset all hotkeys"), 13,
                 pill, new Color(0.78f, 0.32f, 0.32f), f, () =>
                 {
                     int okCount = DSPMiaoToolbox.HotkeyHub.ResetAll();
@@ -3910,10 +3986,11 @@ namespace DSPBlueprintOffset
                 });
             y += 30f;
 
-            _ugStatus1 = UguiKit.NewText(c, "status1", UgX, y + 4f, UgW, 36f, 13, new Color(1f, 0.85f, 0.4f),
+            _ugStatus1 = UguiKit.NewText(c, "status1", UgX, y + 4f, UgW1, 36f, 13, new Color(1f, 0.85f, 0.4f),
                 TextAnchor.MiddleLeft, false, f, true);
             y += 44f;
-            c.sizeDelta = new Vector2(480f, y);
+
+            c.sizeDelta = new Vector2(UgWinW(2), y);
             return y;
         }
 
@@ -4040,9 +4117,11 @@ namespace DSPBlueprintOffset
                 UguiKit.SetOn(_ugTabOrbit, tabOrbit);
                 bool tabFarm = self._uiTab == 3;                  // 页签 3：自动农场（4.2.53）
                 bool tabRoute = self._uiTab == 4;                 // 页签 4：自动航路（4.3.9）
+                bool tabPet = self._uiTab == 5;                   // 页签 5：宠物（4.8.0）
                 UguiKit.SetOn(_ugTabFarm, tabFarm);
                 UguiKit.SetOn(_ugTabRoute, tabRoute);
-                bool tabHot = !tab0 && !tabOrbit && !tabFarm && !tabRoute;
+                UguiKit.SetOn(_ugTabPet, tabPet);
+                bool tabHot = !tab0 && !tabOrbit && !tabFarm && !tabRoute && !tabPet;
                 UguiKit.SetOn(_ugTab1, tabHot);   // 页签 2：快捷键 + 功能开关
                 if (_ugTab0Bg != null && _ugTab0Bg.color != (tab0 ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
                     _ugTab0Bg.color = tab0 ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
@@ -4056,6 +4135,8 @@ namespace DSPBlueprintOffset
                 // 4.2.53：自动农场为第 4 真页签——选中染绿
                 if (_ugTabFarmBg != null && _ugTabFarmBg.color != (tabFarm ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
                     _ugTabFarmBg.color = tabFarm ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
+                if (_ugTabPetBg != null && _ugTabPetBg.color != (tabPet ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f)))
+                    _ugTabPetBg.color = tabPet ? BlueprintOffsetPlugin.ApplyGreen : new Color(0.4f, 0.4f, 0.45f, 1f);
 
                 // 戴森球设置内嵌 UI 每帧驱动（10Hz 节流在 TickEmbedded 内部；非本页签时为不可见零开销）
                 if (OrbitCalcUI.Instance != null) OrbitCalcUI.Instance.TickEmbedded(tabOrbit);
@@ -4063,11 +4144,15 @@ namespace DSPBlueprintOffset
                 // 自动航路页每帧同步（开关/倍率/状态行/航路列表；非本页签时不调用）
                 if (tabRoute) AutoRouteUi.Sync();
 
+                // 宠物页每帧同步（总开关/状态行/行配色；非本页签时不调用）
+                if (tabPet) PetTab.Sync();
+
                 // 窗口高度跟当前页签内容走（切页签/重建页签后自动贴合，底部不留空白）
                 float wantH = 112f + UgTabContentHeight(self._uiTab) + 8f;
-                if (_ugRoot.sizeDelta.y != wantH)
+                float wantW = UgWinW(self._uiTab);
+                if (_ugRoot.sizeDelta.y != wantH || _ugRoot.sizeDelta.x != wantW)   // 宽高任一变了都重贴背景（修：切页签时高度恰好相同导致背景残留旧宽度、只显示一半）
                 {
-                    _ugRoot.sizeDelta = new Vector2(480f, wantH);
+                    _ugRoot.sizeDelta = new Vector2(UgWinW(self._uiTab), wantH);
                     RectTransform bgRt = _ugRoot.Find("bg") as RectTransform;
                     if (bgRt != null)
                     {
@@ -5778,17 +5863,6 @@ namespace DSPBlueprintOffset
         private const float MaxOffsetZ = 48.1f;
     }
 }
-
-
-
-
-
-
-
-
-
-
-
 
 
 
