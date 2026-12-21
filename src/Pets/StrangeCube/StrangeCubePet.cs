@@ -181,7 +181,6 @@ namespace DSPBlueprintOffset
         private Texture2D _baseTex;        // 原始贴图的可读降采样副本（128²）
         private Texture2D _liveTex;        // 每帧重着色输出，赋给材质 _MainTex（v1.3b 起弃用，保留字段兼容）
         private Texture2D _emisTex;        // 发光缝遮罩贴图（白×alpha 阈值化），赋给材质 _EmissionMap
-        internal static Color32[] _dbgPx;  // 诊断：_baseTex 像素副本（PetTestHook 直方图用）
         internal static int _satSampleIdx = -1; // 饱和度最高像素索引（诊断采样点：换色的直接证据）
         private float _baseHue = 210f;     // 实测的本体蓝色基准色相（度）
         private float _tintHue = -1f;      // 当前已应用目标色相（度；-1=未初始化）
@@ -229,7 +228,7 @@ namespace DSPBlueprintOffset
             if (_visual == null) { _selfDisabled = true; return; }
 
             // ---- 航行模式：不在任何星球上（星际航行）→ 隐藏宠物（只在行星/气态巨星表面显示）----
-            if (PetTestHook.EffectiveLocalPlanet == null)
+            if (GameMain.localPlanet == null)
             {
                 if (_visual.activeSelf) _visual.SetActive(false);
                 UpdateBubble(false, Vector3.up);
@@ -1010,7 +1009,6 @@ namespace DSPBlueprintOffset
                 }
                 // 实测蓝色基准色相：按饱和度加权的平均色相
                 var px = _baseTex.GetPixels32();
-                _dbgPx = px;
                 float sx = 0f, sy = 0f, w = 0f;
                 for (int i = 0; i < px.Length; i++)
                 {
