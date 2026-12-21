@@ -28,11 +28,9 @@ using BepInEx;
 using BepInEx.Configuration;
 using UnityEngine;
 
-[assembly: InternalsVisibleTo("CatHot")] // 热更新大脑程序集：允许访问猫的内部状态字段（仅开发迭代用）
-
 namespace DSPBlueprintOffset
 {
-    /// <summary>猫行为大脑接口：内置 CatBrain 与热更新 CatHot.dll 共用。
+    /// <summary>猫行为大脑接口：内置 CatBrain 实现。
     /// Tick 每帧被 MechaPetCat 调用，负责状态机/移动/动画；异常会被 MechaPetCat.Update 捕获并停用猫。</summary>
     internal interface ICatBrain
     {
@@ -116,10 +114,10 @@ namespace DSPBlueprintOffset
         internal const float PawLift = 0.36f;
         internal const float BodyCtr = 0.60f;  // 身体中心离根点（Fly 高度匹配用）
 
-        // ---- 热更新大脑（v9）：默认内置 CatBrain；PetTestHook.HotLoad() 可换成 CatHot.dll 运行时热替换 ----
+        // ---- 行为大脑（v9）：内置 CatBrain ----
         internal ICatBrain Brain;
 
-        // ---- 每帧环境快照（主类算好，大脑只读）：热更大脑无需重算星球系/切平面等几何 ----
+        // ---- 每帧环境快照（主类算好，大脑只读）----
         internal Vector3 EnvMpos;        // 机甲世界坐标
         internal Transform EnvMtr;       // 机甲 transform
         internal float EnvSpeed;         // 机甲切平面速度（m/s）
@@ -163,8 +161,6 @@ namespace DSPBlueprintOffset
         internal static Vector3 DbgLegEuler;                // 测试诊断：腿0 当前欧拉角（验证 Animate 真在驱动腿）
         internal static Vector3 DbgTailEuler;               // 测试诊断：尾B 当前欧拉角
         internal static Vector3 DbgHeadEuler;               // 测试诊断：头 当前欧拉角
-        internal static System.Action<MechaPetCat> OnPostTick; // 仿真指标采样回调（PetTestHook.PetMetrics 武装，完事置空）
-
         internal string StateName { get { return _state.ToString(); } }
 
         private void Update()
@@ -191,7 +187,7 @@ namespace DSPBlueprintOffset
                 return;
             }
             // v1.2 航行模式：不在任何星球上（星际航行/气态巨星太空段）→ 隐藏宠物，只在行星表面显示
-            if (PetTestHook.EffectiveLocalPlanet == null)
+            if (GameMain.localPlanet == null)
             {
                 if (_cat != null && _cat.activeSelf) _cat.SetActive(false);
                 _posValid = false;
@@ -295,7 +291,7 @@ namespace DSPBlueprintOffset
                 if (DbgLp == null) DbgLp = lp.name;
             }
 
-            // —— v9：环境快照填给大脑（几何在主类算一次，内置大脑与热更大脑共用，免重算星球系/切平面）——
+            // —— v9：环境快照填给大脑（几何在主类算一次，免重算星球系/切平面）——
             float mechaAlt = mpos.magnitude - GroundRadius(up1, mpos.magnitude); // 机甲离地高度（飞行判定基准）
             bool mechaFlying = mechaAlt > 1.5f;                                  // 低空飞行：猫切换 Fly 展翅
             // v10 距离度量修复：旧算法把世界 XZ 压平当距离——星球上径向(高度)混进距离、纬向移动被漏算，
@@ -306,14 +302,9 @@ namespace DSPBlueprintOffset
             EnvMpos = mpos; EnvMtr = mtr; EnvSpeed = speed; EnvFwd = fwd; EnvRight = right;
             EnvFollow = follow; EnvFar = mechaFar; EnvAlt = mechaAlt; EnvFly = mechaFlying;
 
-            // —— v9 热更架构：行为大脑（状态机/移动/动画全在 CatBrain.cs，一份源码两处编译）——
-            // 默认 = 内置 CatBrain；PetTestHook.HotLoad() 可运行时换成 dist\CatHot.dll，改行为秒级热验证免重启。
+            // —— v9 架构：行为大脑（状态机/移动/动画全在 CatBrain.cs）——
             if (Brain == null) Brain = new CatBrain();
             Brain.Tick(this);
-
-            // —— 仿真指标采样点（PetMetrics 武装时才非空）：Tick 全部完成后逐帧记账 ——
-            var hook = OnPostTick;
-            if (hook != null) hook(this);
         }
 
         /// <summary>与建筑碰撞：猫心点与任何物理碰撞体重叠时沿最小穿透方向推出。
