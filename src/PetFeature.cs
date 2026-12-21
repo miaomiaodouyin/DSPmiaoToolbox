@@ -1,8 +1,8 @@
 // PetFeature.cs —— 宠物系统并入工具箱（4.8.0，原独立模组 DSPMiaoPet 1.3.8 合并）
 // 组成：
-//   PetFeature：入口 Init/Tick/LateTick + 独立版让位检测 + UIHARNESS 心跳
+//   PetFeature：入口 Init/Tick/LateTick + 独立版让位检测
 //   PetTab：工具箱第 6 页签「宠物」（_uiTab==5）UGUI 内容 + 每帧同步 + IMGUI 兜底
-//   PetUi / PetHotkey：兼容层（PetCatalog/PetTestHook 原引用点的最小替换，
+//   PetUi / PetHotkey：兼容层（PetCatalog 原引用点的最小替换，
 //                       独立版的浮窗/F8 热键已按合并规范丢弃，逻辑文件零改动）
 // 版式约定与原 PetUi 一致（W=440→480 顶满工具箱、RowH=52、SlotH=44），
 // 但改为工具箱页签风格（UgHeader/UguiKit 胶囊/滚动列表）。
@@ -106,12 +106,8 @@ namespace DSPBlueprintOffset
             if (StandalonePresent) return;
             try
             {
-                PetTestHook.TickForceSail();
                 PetCatalog.TickVisibility();
-                PetTestHook.TickSim();
-                PetTestHook.TickForceLp();
                 StrangeCubeCombat.Tick();
-                TickHeartbeat();
             }
             catch (Exception) { }
         }
@@ -120,29 +116,7 @@ namespace DSPBlueprintOffset
         internal static void LateTick()
         {
             if (StandalonePresent) return;
-            try { PetTestHook.TickForceSail(); }
-            catch (Exception) { }
         }
-
-        #region UIHARNESS 心跳（沿用独立版实现：写环境变量指向的文件，2s 节流，供无头仿真看门狗检测卡死）
-        private static string _hbPath;
-        private static float _hbNext;
-        private static void TickHeartbeat()
-        {
-            try
-            {
-                if (_hbPath == null)
-                {
-                    _hbPath = System.Environment.GetEnvironmentVariable("UIHARNESS_HEARTBEAT") ?? "";
-                    if (_hbPath.Length == 0) { _hbPath = ""; return; }
-                }
-                if (_hbPath.Length == 0 || Time.realtimeSinceStartup < _hbNext) return;
-                _hbNext = Time.realtimeSinceStartup + 2f;
-                System.IO.File.WriteAllText(_hbPath, System.DateTime.UtcNow.ToString("o"));
-            }
-            catch (Exception) { }
-        }
-        #endregion
     }
 
     /// <summary>工具箱第 6 页签「宠物」：总开关 + 宠物选择行 + 状态/预留空位列表。</summary>
@@ -450,7 +424,7 @@ namespace DSPBlueprintOffset
         private void OnMouseExit() { }
     }
 
-    /// <summary>PetUi 兼容层：PetCatalog/PetTestHook 引用的浮窗 API 最小替换（页签化后无独立浮窗）。</summary>
+    /// <summary>PetUi 兼容层：PetCatalog 引用的浮窗 API 最小替换（页签化后无独立浮窗）。</summary>
     internal static class PetUi
     {
         internal static bool IsOpen { get { return PetTab.IsOpen; } }
