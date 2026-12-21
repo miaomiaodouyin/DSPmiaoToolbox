@@ -210,7 +210,6 @@ namespace DSPBlueprintOffset
 
         static void Postfix(ref PowerGeneratorComponent __instance, ref long __result)
         {
-            GammaRateTestHook.WatchSample(ref __instance, __result);   // m08104 观察采样（原方法跑完/跳过合成后）
             // ★ 只有真实重算的调用才记基线（外推 tick 不能 Store，否则基线被外推值污染、slope 归零）
             if (_ranOriginal)
             {
