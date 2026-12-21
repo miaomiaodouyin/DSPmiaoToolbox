@@ -490,10 +490,12 @@ namespace DSPBlueprintOffset
         }
 
         /// <summary>2.0.0 全拆判定：当前列表里的类型全部被勾选（含"全选"按钮）→ 视为
-        /// "清空星球"，走 UX助手初始化同款直拆方案。</summary>
+        /// "清空星球"，走 UX助手初始化同款直拆方案。
+        /// 4.6.2 安全修正：_rows 为空（扫描未完成/未跑）时绝不能判定全拆——否则任何
+        /// 早期选择都会被当成"清空星球"直接全拆（实测：rows 未落地时选 1 类也会拆光全星球）。</summary>
         private bool IsFullSelection()
         {
-            return _selected.Count > 0 && _selected.Count >= _rows.Count;
+            return _rows.Count > 0 && _selected.Count >= _rows.Count;
         }
 
         /// <summary>1.7.0 极速模式：牺牲帧率换吞吐（十万级拆除用）。默认开——
@@ -744,9 +746,15 @@ namespace DSPBlueprintOffset
             if (scenario != null && scenario.achievementLogic != null)
                 scenario.achievementLogic.NotifyBeforeDismantleEntity(f.planet.id, protoId, objId);
 
-            // 物流站：库存+无人机/舰船/曲率引擎聚合记账 → 星系注销 + 本地站重置
-            //（2.3.1 补齐 UXAssist RecreatePlanet 同款；Reset 在注销里一并做，
-            // 所以只记账不清零，顺序不能反）
+            // 4.7.5 修复（联机 Host 崩溃 DispenserComponent.InternalTick NRE）：
+            // 此处原先调 UxPlanetWipe.DeregisterStationGalactic（UXAssist RecreatePlanet 抄来的
+            // 星系注销+sc.Reset()）。但 Reset() 会把 StationComponent.id 置 0，导致随后
+            // RemoveEntityWithComponents → PlanetTransport.RemoveStationComponent 的入口守卫
+            // stationPool[id].id != 0 直接提前退出——本地站不注销不回收，连接其存储的配送器
+            // storage.bottomStorage 悬挂，下一帧运输 tick 空引用。走原版 RemoveEntityWithComponents
+            // 时星系注销本来就会在 RemoveStationComponent 内部完成（IL_030a →
+            // GalacticTransport.RemoveStationComponent），前置注销既多余又有害，删除。
+            // 站点物资（库存/无人机/舰船/曲率引擎）仍需在拆除前聚合读取——原版拆除会清零 storage。
             try
             {
                 int stationId = pool[objId].stationId;
@@ -769,7 +777,7 @@ namespace DSPBlueprintOffset
                         if (drones > 0) _s._agg.Add(5001, drones, 0);
                         if (ships > 0) _s._agg.Add(5002, ships, 0);
                         if (sc.warperCount > 0) _s._agg.Add(1210, sc.warperCount, 0);
-                        UxPlanetWipe.DeregisterStationGalactic(f, sc);
+                        // 4.7.5：不再调 DeregisterStationGalactic —— 见上方注释。
                     }
                 }
             }
