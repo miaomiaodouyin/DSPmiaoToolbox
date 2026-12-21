@@ -47,7 +47,7 @@ namespace DSPBlueprintOffset
             return Mathf.Clamp(raw, 1, 256);
         }
 
-        // ---- 诊断状态（PetTestHook 读取）----
+        // ---- 诊断状态 ----
         internal static int GhostCount;          // 全星球剩余可建造虚影（绿色：req==0 且未毁，含已派无人机仍在建的）
         internal static int FreeGhostCount;      // 其中尚未指派无人机的绿色虚影数
         internal static int LaunchedGhostCount;  // 其中已被指派无人机、仍未建完的虚影数
@@ -701,7 +701,7 @@ namespace DSPBlueprintOffset
             }
         }
 
-        /// <summary>协助功能诊断 JSON（PetTestHook 拼进 PetUiInfo）。</summary>
+    /// <summary>协助功能诊断 JSON。</summary>
         internal static string Snapshot()
         {
             // 实时统计魔方在飞无人机（宠物根对象被航行隐藏时 Tick 不跑，不能用可能过期的 CubeActive 缓存）
