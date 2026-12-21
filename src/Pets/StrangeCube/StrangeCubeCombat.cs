@@ -48,14 +48,13 @@ namespace DSPBlueprintOffset
         internal static BepInEx.Logging.ManualLogSource Log;
         internal static string LastError = "ok";
 
-        // ---- 战斗状态（PetTestHook 诊断 + StrangeCubePet 变色消费）----
+        // ---- 战斗状态（StrangeCubePet 变色消费）----
         internal static bool Firing;          // 任一目标在追击窗口内且有效（方块保持红色）
         internal static int ShotsFired;       // 累计发射的激光数
         internal static int TargetId;         // 首个活跃目标敌 id（0=无，兼容旧诊断）
         internal static int TargetAstroId;    // 首个活跃目标 astroId（地面=planetId）
         internal static int TargetCount;      // 当前活跃目标数（0~24）
         internal static string Dbg = "init";  // 最近一帧决策（诊断）
-        internal static int TestCfgRange = -1; // 测试钩子：>0 时临时覆盖「攻击射程米」（不写 cfg 文件）
         internal static int HatredCalls;      // AddMechaHatred 补丁命中次数（含被过滤掉的）
         internal static int HatredAdds;       // 实际入表的攻击事件数
         internal static int FireGroundShots;  // 地面等离子弹发射计数（诊断：路径确认）
@@ -214,44 +213,6 @@ namespace DSPBlueprintOffset
             return n;
         }
 
-        /// <summary>测试钩子：调用真实 SkillSystem.AddMechaHatred（会走 Harmony 补丁全链路）——
-        /// 模拟「机甲被该敌击中」，caster=最近的地面敌。返回调用后诊断。</summary>
-        internal static string InvokeHatred(int enemyId, int damage)
-        {
-            try
-            {
-                var data = GameMain.data;
-                var player = GameMain.mainPlayer;
-                if (data == null || player == null || data.spaceSector == null) return "{\"ok\":false,\"err\":\"no-data\"}";
-                var ss = data.spaceSector;
-                if (enemyId <= 0)
-                {
-                    // 未指定：取本星球最近敌（PetCubeEnemies 的 nearest 逻辑）
-                    PlanetFactory lf = null;
-                    try { lf = data.localLoadedPlanetFactory; } catch (Exception) { }
-                    if (lf == null || lf.enemyPool == null) return "{\"ok\":false,\"err\":\"no-local-factory\"}";
-                    Transform ptr = GameMain.localPlanet != null && GameMain.localPlanet.gameObject != null
-                        ? GameMain.localPlanet.gameObject.transform : null;
-                    if (ptr == null) return "{\"ok\":false,\"err\":\"no-planet-tr\"}";
-                    Vector3 mp = ptr.InverseTransformPoint(player.position);
-                    float best = float.MaxValue;
-                    for (int i = 1; i < lf.enemyPool.Length; i++)
-                    {
-                        var e = lf.enemyPool[i];
-                        if (e.id != i) continue;
-                        float d = Vector3.Distance(e.pos, mp);
-                        if (d < best) { best = d; enemyId = i; }
-                    }
-                    if (enemyId <= 0) return "{\"ok\":false,\"err\":\"no-enemy\"}";
-                }
-                int planetId = GameMain.localPlanet != null ? GameMain.localPlanet.id : 0;
-                ss.skillSystem.AddMechaHatred(planetId, enemyId, damage > 0 ? damage : 50);
-                DrainHatred(); // 主线程同步 drain，保证本调用的即时诊断能反映入表结果
-                return "{\"ok\":true,\"enemy\":" + enemyId + ",\"planet\":" + planetId
-                    + ",\"hateCalls\":" + HatredCalls + ",\"hateAdds\":" + HatredAdds + "}";
-            }
-            catch (Exception ex) { return "{\"ok\":false,\"err\":\"" + PetTestHook.Esc(ex.Message) + "\"}"; }
-        }
 
         /// <summary>攻击者入表：已有槽刷新窗口；空槽新增；表满且新窗口比某槽剩余时间长则挤掉剩余最短的槽。</summary>
         private static void AddTarget(int astroId, int id)
@@ -320,8 +281,7 @@ namespace DSPBlueprintOffset
                 var pet = cubeGo != null ? cubeGo.GetComponent<StrangeCubePet>() : null;
                 bool fromCube = pet != null && pet.VisualExists && lpTr != null;
                 Vector3 muzzleL = fromCube ? lpTr.InverseTransformPoint(cubeGo.transform.position) : mecha.skillCastRightL;
-                float range = TestCfgRange > 0 ? (float)TestCfgRange : (_range != null ? _range.Value : 100f);
-                if (lf != null && lf.skillSystem != null) SamplePlasmaPerFrame(lf.skillSystem);
+                float range = _range != null ? _range.Value : 100f;
 
                 bool any = false, fired = false, waitHidden = false, waitRange = false, cooldown = false;
                 TargetId = 0; TargetAstroId = 0; TargetCount = 0;
@@ -492,177 +452,6 @@ namespace DSPBlueprintOffset
             FireSpaceShots++;
         }
 
-        // ---- 仿真测试钩子（PetTestHook 反射 invoke）----
-        /// <summary>测试钩子：临时覆盖攻击射程（米，不写 cfg 文件）。</summary>
-        internal static string SimRange(int meters)
-        {
-            try
-            {
-                TestCfgRange = meters;
-                return Info();
-            }
-            catch (Exception ex) { return "{\"ok\":false,\"err\":\"" + PetTestHook.Esc(ex.Message) + "\"}"; }
-        }
-
-        /// <summary>仿真注入：enemyId>0 时伪装“机甲刚被该敌攻击”（先查本地厂地面池，再查太空池并取其 astroId）；0=清空目标。</summary>
-        internal static string SimAttack(int enemyId)
-        {
-            try
-            {
-                var data = GameMain.data;
-                if (enemyId > 0)
-                {
-                    if (data == null) return "{\"ok\":false,\"err\":\"no data\"}";
-                    int astroId = ResolveAstro(data, enemyId);
-                    if (astroId == 0) return "{\"ok\":false,\"err\":\"enemy not found\"}";
-                    AddTarget(astroId, enemyId);
-                }
-                else Clear("sim-clear");
-                return Info();
-            }
-            catch (Exception ex) { return "{\"ok\":false,\"err\":\"" + PetTestHook.Esc(ex.Message) + "\"}"; }
-        }
-
-        /// <summary>仿真注入：伪装机甲被 n 个最近的本地行星地面敌攻击（多目标并行还击验证）；0=清空目标。</summary>
-        internal static string SimTargets(int n)
-        {
-            try
-            {
-                var data = GameMain.data;
-                if (n <= 0) { Clear("sim-clear"); return Info(); }
-                if (data == null) return "{\"ok\":false,\"err\":\"no data\"}";
-                PlanetFactory lf = null;
-                try { lf = data.localLoadedPlanetFactory; } catch (Exception) { }
-                PlanetData lp = GameMain.localPlanet;
-                var player = GameMain.mainPlayer;
-                if (lf == null || lf.enemyPool == null || lp == null || player == null)
-                    return "{\"ok\":false,\"err\":\"no local planet\"}";
-                Transform lpTr = lp.gameObject != null ? lp.gameObject.transform : null;
-                if (lpTr == null) return "{\"ok\":false,\"err\":\"no planet transform\"}";
-                int cap = Cap();
-                if (n > cap) n = cap;
-                // 最近 n 个存活地面敌（按与玩家距离）
-                var cands = new System.Collections.Generic.List<System.Tuple<float, int>>(64);
-                var pool = lf.enemyPool;
-                for (int i = 1; i < pool.Length; i++)
-                    if (pool[i].id == i)
-                        cands.Add(System.Tuple.Create(Vector3.Distance(lpTr.TransformPoint(pool[i].pos), player.position), i));
-                cands.Sort((a, b) => a.Item1.CompareTo(b.Item1));
-                int added = 0;
-                for (int k = 0; k < cands.Count && added < n; k++)
-                { AddTarget(lp.id, cands[k].Item2); added++; }
-                return Info();
-            }
-            catch (Exception ex) { return "{\"ok\":false,\"err\":\"" + PetTestHook.Esc(ex.Message) + "\"}"; }
-        }
-
-        private static int ResolveAstro(GameData data, int enemyId)
-        {
-            PlanetFactory lf = null;
-            try { lf = data.localLoadedPlanetFactory; } catch (Exception) { }
-            if (lf != null && lf.enemyPool != null && enemyId > 0 && enemyId < lf.enemyPool.Length
-                && lf.enemyPool[enemyId].id == enemyId)
-                return lf.planetId;
-            SpaceSector ss = data.spaceSector;
-            if (ss != null && ss.enemyPool != null && enemyId > 0 && enemyId < ss.enemyPool.Length
-                && ss.enemyPool[enemyId].id == enemyId)
-                return ss.enemyPool[enemyId].astroId;
-            return 0;
-        }
-
-        /// <summary>诊断 JSON：on/firing/target/targetAstro/targets/tgtList/shots/interval/damage/duration/range/maxT/err/dbg。</summary>
-        internal static string Info()
-        {
-            try
-            {
-                var sb = new System.Text.StringBuilder(300);
-                sb.Append("{\"ok\":true,\"on\":").Append(_combatOn != null && _combatOn.Value ? "true" : "false")
-                    .Append(",\"firing\":").Append(Firing ? "true" : "false")
-                    .Append(",\"target\":").Append(TargetId)
-                    .Append(",\"targetAstro\":").Append(TargetAstroId)
-                    .Append(",\"targets\":").Append(TargetCount)
-                    .Append(",\"tgtList\":\"");
-                int written = 0;
-                for (int i = 0; i < _tgts.Length; i++)
-                    if (_tgts[i].id != 0)
-                    {
-                        if (written > 0) sb.Append(',');
-                        sb.Append(_tgts[i].id).Append(':').Append(_tgts[i].astroId);
-                        if (++written >= 8) break;
-                    }
-                sb.Append("\",\"shots\":").Append(ShotsFired)
-                    .Append(",\"mp\":\"").Append(PetTestHook.Esc(MultiplayerGate.Status())).Append('"')
-                    .Append(",\"hateCalls\":").Append(HatredCalls)
-                    .Append(",\"hateAdds\":").Append(HatredAdds)
-                    .Append(",\"plasma\":").Append(SamplePlasmaCount())
-                    .Append(",\"pdbg\":\"").Append(PetTestHook.Esc(PlasmaDbg)).Append('"')
-                    .Append(",\"fg\":").Append(FireGroundShots)
-                    .Append(",\"fsn\":").Append(FireSpaceShots)
-                    .Append(",\"maxCur\":").Append(MaxCursor)
-                    .Append(",\"minLife\":").Append(MinLife)
-                    .Append(",\"lastLife\":").Append(LastLife)
-                    .Append(",\"interval\":").Append(Interval().ToString("0.00"))
-                    .Append(",\"damage\":").Append(Damage(GameMain.mainPlayer))
-                    .Append(",\"duration\":").Append(_duration != null ? _duration.Value.ToString("0.0") : "20")
-                    .Append(",\"range\":").Append(_range != null ? _range.Value.ToString("0.0") : "100")
-                    .Append(",\"maxT\":").Append(Cap())
-                    .Append(",\"wpn\":\"").Append(PetTestHook.Esc(Wpn))
-                    .Append("\",\"err\":\"").Append(PetTestHook.Esc(LastError))
-                    .Append("\",\"dbg\":\"").Append(PetTestHook.Esc(Dbg)).Append("\"}");
-                return sb.ToString();
-            }
-            catch (Exception ex) { return "{\"ok\":false,\"err\":\"" + PetTestHook.Esc(ex.Message) + "\"}"; }
-        }
-
-        /// <summary>采样当前存活的"我方等离子弹"数量（fighterPlasmas 池，caster=Player/1）。</summary>
-        internal static string PlasmaDbg = "init";
-        /// <summary>每帧采样 fighterPlasmas 池状态（Tick 里调用，诊断弹体消亡时机）。</summary>
-        private static void SamplePlasmaPerFrame(SkillSystem skillSystem)
-        {
-            try
-            {
-                var pool = skillSystem.fighterPlasmas;
-                if (pool.cursor > MaxCursor) MaxCursor = pool.cursor;
-                LocalGeneralProjectile[] buf = pool.buffer;
-                for (int i = 0; i < pool.cursor; i++)
-                {
-                    if (buf[i].id != 0 && buf[i].caster.type == ETargetType.Player && buf[i].caster.id == 1)
-                    {
-                        if (MinLife > 99 || buf[i].life < MinLife) MinLife = buf[i].life;
-                        LastLife = buf[i].life;
-                    }
-                }
-            }
-            catch (Exception) { }
-        }
-
-        private static int SamplePlasmaCount()
-        {
-            try
-            {
-                var data = GameMain.data;
-                PlanetFactory lf = null;
-                try { lf = data != null ? data.localLoadedPlanetFactory : null; } catch (Exception) { }
-                var pool = lf != null && lf.skillSystem != null ? lf.skillSystem.fighterPlasmas : null;
-                if (pool == null) { PlasmaDbg = "no-pool"; return 0; }
-                LocalGeneralProjectile[] buf = pool.buffer;
-                int n = 0;
-                int any = 0; int ours = 0; int life = -1; string cast = "-";
-                for (int i = 0; i < pool.cursor; i++)
-                {
-                    if (buf[i].id != 0)
-                    {
-                        any++;
-                        if (buf[i].caster.type == ETargetType.Player && buf[i].caster.id == 1) { ours++; }
-                        if (life < 0) { life = buf[i].life; cast = buf[i].caster.type + "/" + buf[i].caster.id + " h" + buf[i].hitIndex; }
-                    }
-                }
-                n = ours;
-                PlasmaDbg = "cur=" + pool.cursor + " any=" + any + " ours=" + ours + " first=" + cast + " life=" + life;
-                return n;
-            }
-            catch (Exception ex) { PlasmaDbg = "ex-" + ex.GetType().Name; return 0; }
-        }
     }
 
     [HarmonyPatch(typeof(SkillSystem), "AddMechaHatred")]
