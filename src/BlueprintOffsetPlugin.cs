@@ -31,7 +31,7 @@ namespace DSPBlueprintOffset
     {
         public const string GUID = "dsp.blueprintoffset";
         public const string NAME = "DSPBlueprintOffset";
-        public const string VERSION = "4.7.5";
+        public const string VERSION = "4.7.6";
 
         /// <summary>模组作者（显示在窗口顶部的署名行里）。</summary>
         public const string AUTHOR = "妙妙在路上";

@@ -796,6 +796,17 @@ namespace DSPBlueprintOffset
             int value = ab.ObjectAssetValue(objId);
             _s._agg.Add(protoId, value);
 
+            // 4.7.6 修复（联机 Host 崩溃 DispenserComponent.InternalTick NRE，第 2 处）：
+            // 配送器的 storage 指向它所服务的储物仓/仓储塔的 StorageComponent
+            // （PlanetTransport.ConnectToDispenser(dispenserId, storageId) 绑定）。本批删除
+            // 已连接的储物仓时，RemoveEntityWithComponents → RemoveStorageComponent →
+            // SetEmpty() 只把被拆的 StorageComponent.bottomStorage 置 null，不解除配送器
+            // 连接（原版手拆单座同样裸奔，批量放大成必炸）。配送器下一帧 InternalTick 解引用
+            // storage.bottomStorage.entityId → NRE。拆除前把引用该 StorageComponent 的
+            // 配送器指针清掉（InternalTick 的 storage==null 守卫会安全跳过）；三个缓存指针
+            // 一并清，防 StorageComponent 池化复用后错绑到新仓储。
+            DisconnectDispensersOfStorage(f, objId);
+
             // 引擎拆除。2.3.1：皮带上的货已按路径聚合记账，皮带头传 false——不再走
             // _return_items 的皮带货物回收（避免同批货物二次入账）；非皮带保持 true
             // 与原版正常拆除一致（拆除时落在机器格子上的物品仍回收到货运）。
@@ -804,6 +815,42 @@ namespace DSPBlueprintOffset
 
             if (scenario != null) scenario.NotifyOnDismantleEntity(f.planet.id, protoId, objId);
             return true;
+        }
+
+        /// <summary>4.7.6：拆除 storageId>0 的实体前，解除引用其 StorageComponent 的配送器
+        /// 连接（root cause：RemoveStorageComponent→SetEmpty 只清被拆对象的 bottomStorage，
+        /// 配送器仍持有该对象指针，InternalTick 解引用 storage.bottomStorage.entityId NRE）。
+        /// IL 证据：ConnectToDispenser(dispenserId, storageId) 赋 dispenser.storage；
+        /// FactoryStorage.RemoveStorageComponent 无任何配送器解除逻辑；
+        /// DispenserComponent.InternalTick IL_0079 storage==null → ret（清指针即安全）。</summary>
+        private static void DisconnectDispensersOfStorage(PlanetFactory f, int objId)
+        {
+            try
+            {
+                EntityData ed = f.entityPool[objId];
+                if (ed.storageId <= 0 || f.factoryStorage == null ||
+                    f.factoryStorage.storagePool == null || ed.storageId >= f.factoryStorage.storagePool.Length)
+                    return;
+                StorageComponent sc = f.factoryStorage.storagePool[ed.storageId];
+                if (sc == null || sc.id == 0) return;
+
+                PlanetTransport transport = f.transport;
+                if (transport == null || transport.dispenserPool == null) return;
+                int cursor = transport.dispenserCursor;
+                if (cursor >= transport.dispenserPool.Length) cursor = transport.dispenserPool.Length - 1;
+                for (int i = 1; i <= cursor; i++)
+                {
+                    DispenserComponent dp = transport.dispenserPool[i];
+                    if (dp == null || dp.id == 0) continue;
+                    if (dp.storage == sc)
+                    {
+                        dp.storage = null;
+                        if (dp.insertStorageSearchStart == sc) dp.insertStorageSearchStart = null;
+                        if (dp.pickStorageSearchStart == sc) dp.pickStorageSearchStart = null;
+                    }
+                }
+            }
+            catch (Exception ex) { FdPlugin.Warn("配送器解除连接异常（继续拆除）：" + ex.Message); }
         }
 
         /// <summary>2.1.0 可储存建筑判定（物流塔/仓库/储罐/配送器）：内容盘点最重、
