@@ -9,38 +9,21 @@
 
 ### 写在前面
 
-你好呀，我是妙妙在路上（抖音@妙妙在路上），一个沉迷极限密铺蓝图的 DSP 玩家。
+你好呀，我是妙妙在路上，一个沉迷极限密铺蓝图的 DSP 玩家。
 
 这个工具箱最早没啥远大理想：几个小模组功能重复、配置东一块西一块，索性合并成一个 DLL 好管理。后来玩的时候"这里要是能顺手一点就好了"的念头越来越多，就干脆一个个写进去，攒成了现在这个大礼包——传送带间距、蓝图工具箱、拖拽对齐、回归线自由摆放、悬停坐标、无碰撞摆放、隐藏建筑、指北针、统计悬浮、传送带定高、悬浮传送带、建造秒完成、建造师模式、传送带切割、一键填埋矿脉、分拣器伸入、星球透视、地下建筑清理、批量拿取传送带货物、大矿机全球摆放，全在这一个包里。
 
-如果它对你的蓝图创作有帮助，欢迎来抖音给我点个关注！❤❤❤❤❤
+如果它对你的蓝图创作有帮助，希望你玩得开心！
 有些思路参考了 Soar、莳槡_makuwa 的模组，其中「建造秒完成」与「初始化本行星/批量拆除」的实现改写自 Soar（soarqin）的 DSP_Mods 代码（MIT，详见 THIRD-PARTY-NOTICES），向各位尊贵的大佬致谢！
 界面跟随游戏语言自动切换中英文，需要 BepInEx 5.4.17。
 
 所有功能的开关和快捷键都集中在游戏内的「妙妙蓝图工具箱」窗口（Alt+5）里改，改完立即生效并写回各自的 cfg，不用退出游戏。UI 里有些按钮标了颜色，机械化走线的时候不至于点错功能 ：）
 
 ---
-
 ### 最近更新
-- **新功能：射线接收「对日角度计算间隔」滑条 1~30（4.6.0）**：戴森球页「射线角度计算器」顶部新滑条——**节流官方的每帧对日角度重算**。原版每游戏 tick 都对每座射线接收站重算「太阳方向·接收站朝向」的角度匹配（`EnergyCap_Gamma_Req`，阶段 1201），大群接收站 + 大戴森球时纯耗 CPU；太阳相对行星方向每 tick 只挪一丁点，逐帧重算意义不大。本滑条 = 重算间隔 N tick（**1=每帧重算·原版，默认 1**；N=每 N tick 才真正重算一次，其余 tick 按最近一次重算线性外推（逐 tick 连续变化，功率不跳变——修复了初版 4.6.0 的接收站闪烁））。强度公式完全不动（斜率还是原版 6），只省方向匹配的重算；间隔=1 走快路径，与原版行为位级一致。**与 SampleAndHoldSim 兼容**：检测到该模组时滑条自动让位不生效（它自带的 20-tick 降频层接管，避免两层节流打架；卸载它后重进游戏自动恢复）。多线程实测节流满效：269 万次调用真实重算仅 3.5%（≈1/30）。设置存 `DSPBlueprintOffset.cfg`「射线接收角度间隔」节。游戏更新改了方法签名 → 补丁自动挂不上即原样运行（graceful skip）。
-- **自动航路「最近优先队列 + 大存档多线程」**：每个需求星球不再只连一个最近供应，而是按距离升序连前 N 个最近供应星球（「最近优先」滑条 1~5，默认 1=只最近、保持旧行为），**最近的在队首、缺货由次近补上**。距离计算在大存档（塔数 > 256）自动走**多线程**：并行聚合供需 + 并行距离排序（复用大矿机已验证的 `Parallel.For` 无锁模式），写回航路仍单线程保证安全；**供需没变就命中增量缓存整段跳过重算**，稳定态几乎零开销。小存档走单线程零线程开销。新增分段计时探针（聚合/排序/应用/RefreshTraffic 各段毫秒）。
-- **优化大矿机「自动配套卫星配电站」：覆盖共享，少摆配电站**
-- **新增「油井自动摆放」（集成进大矿机筛选窗口）**
-- **新增「自动黑雾农场」**：Ctrl+Shift+Y（或主窗口「自动农场」页签）弹出收集模式选择窗口——无收集（只摆防御环）/ 配送器全物品收集 / 小塔全物品收集 / 小塔只收集黑雾6材料，四种模式各带真实布局缩略图；点选即在机甲站位生成整环收集农场（整环一体蓝图零断带、高纬度刚性平移不变形、已摆建筑查重跳过、缺料落白影、摆完自动补齐分拣器连接）。
-- **一键领取覆盖 12/7 新增的表面装饰品**：12/7 游戏更新后新增的装饰原型属于「表面装饰」（`DoodadManager.doodads[]`，type 3），此前一键领取只遍历宇宙讯息数组（`messages[]`，type 1），新装饰一个都领不到；现在两个数组都遍历领取，冷却清零同样覆盖表面装饰，按钮与提示文案改为「一键领取全部讯息/装饰品」。黑雾通讯器（type 2）不参与。
-- **自动研究队列：防空转补位 + 应力系统等级文案修正**：常规候选全部卡死时（前沿被黑雾/非官方科技堵住等），自动分析哪些科技还能升级（多级科技未满级、无限科技），按同一排序把升级等级补进队列空位，不再空转；准入完全走原版 CanEnqueueTech（等级上限/队列容量/前置计数原版把关），应力系统独占连排流程不变。「戴森球应力系统」的等级上限跟随游戏当前版本（新版该科技已不足 6 级，等级被拆分），文案与行为均已改为「满级」语义。
-- **修复射线角度计算器在新存档全纬度带 50% 的问题**：接收器采样窗口从「全年」改为「单个自转周期（当前季节单日平均）」——快自转行星全年平均时昼夜对每个纬度均分（全带≈50%，物理正确但对选址无用），只有单日窗口能给出纬度梯度；潮汐锁定行星两种窗口结果一致，弹射器计算器保持全年窗口不变。同时修复地轴倾角显示被放大 57.3 倍的问题（obliquity 生成端单位本就是度，误乘了 Rad2Deg），并修复 manifest 描述乱码。
-- **新增「戴森球设置」计算器（UGUI）**：戴森云规划（一键 ~20 轨道均匀云）、戴森球生成（蓝图贴新层 / 后台删层）、射线角度计算器（最优纬度 720 时刻回归 + 纬度带条形图动画）、轨道弹射计算器（轨道胶囊选号 + 全年截获率）、目标行星筛选（任意星球免跑图）、星系评分排行榜（全星系从高到低）。
-- **一键领取全部讯息装饰**：工具箱「快捷键和功能开关」页新增按钮，按一下把全部宇宙讯息的装饰直接领进背包（调用原版 TryCollectDecoration，无需逐条靠近；冷却清零状态下可反复点击重复领取）。
-- **讯息全部标记为已找到**：把全部宇宙讯息按原版「找到」流程标记（调用原版 RegisterDoodadObjFounded，只记旗标/记录装饰原型/按原版偏好自动钉选，不发任何物品），星图上的未知「?」全部变成原版「宇宙讯息」标记；装饰仍靠近后按原版「获取物品」领取。默认开启，cfg「讯息全部标记为已找到」可关（无快捷键）。
-- **讯息领取冷却立即完成**：靠近宇宙讯息后不再等约 1 小时的领取冷却，装饰直接可领（原版冷却存在 DoodadData.decorationReadyTick，每帧把未到期冷却归零；已领取状态不受影响）。默认开启，工具箱开关行可关。
-- **适配 0.10.35.29642 官方更新**
-- **自动研究队列**：按官方标准自动补满研究队列（每 3 秒检查，留 1 格手动，Ctrl+Shift+H 开关、默认关）
-- **修复 UGUI 工具箱窗口首次打开必现的崩溃回退**：页签 0 的分段选择行（X/Y 基准、朝向等）在共享 UI 集合初始化之前构建，触发空引用异常导致整个窗口退回 IMGUI——现在这些集合在两页构建前统一清空重建。
-- **重扫描场景全面多线程化**：一键填埋/恢复矿脉的地面样式统计、地下建筑清理的实体扫描升级为多线程并行（大星球自动启用、小星球保持串行，任何异常自动回退单线程，结果与串行完全一致）；加上此前的筛选删除建筑统计与大矿机摆放求解，工具箱的重扫描/重计算场景现在全部吃满多核。
-- **界面全面升级为 UGUI 渲染**：工具箱主窗口、大矿机筛选窗口、蓝图偏移、传送带定高、悬浮传送带、悬停坐标、指北针、统计覆盖层全部迁到 UGUI。相比旧 IMGUI（即刻模式：每帧在 CPU 重新计算布局、重新排字、重新生成顶点，8 个界面常驻就是持续的 CPU 负担），UGUI 是保留模式——UI 元素持久存在，只在变化时才重建网格，静止时近乎零 CPU 开销，文字网格缓存并批量合批后交给 GPU 绘制，所以文字清晰不糊、支持高分辨率、界面本身不再拖累游戏帧率；配置文件可一键切回 IMGUI（「UI/界面 界面渲染层」，即时生效，某个界面异常会自动回退保证可用）。按钮全部带按压回弹动画；点击数字输入框时背景高亮、光标亮黄并自动定位到数字末尾。
-- **新增「大矿机全球自动摆放」**：Ctrl+Shift+T 一键全星球矿脉自动摆放大型采矿机，自动地基、可选配套卫星配电站，建成后开采速度默认 300%，全程多线程并行。装了独立版时自动休眠。
-- **新增「筛选删除」**：拆除模式下漏斗按钮按建筑类型批量拆除——多线程统计全星球建筑、类型搜索/全选、原版接口 100% 回收物资、分帧执行不卡顿。装了独立版时自动休眠。
+
+- 新增「宠物系统」：工具箱「宠物」页签——一只跟随机甲的机甲猫，加一块会随行挖矿、被黑雾攻击后自动还击的奇异方块宠物，纯客户端视觉不影响联机。详见「功能逐条说明 30」。
+
 
 ---
 
@@ -83,6 +66,7 @@
 27. 戴森球设置计算器（戴森云规划 / 戴森球生成 / 射线角度计算器 / 轨道弹射计算器；目标行星筛选 + 星系评分；UGUI）
 28. 油井自动摆放（集成进大矿机筛选窗口 Ctrl+Shift+T：逐井盖章抽油蓝图 + 跳过水下油井 + 蓝图自带感应塔供电、卫星配电站仅作中继，公共模块 PowerGridKit）
 29. 自动航路（工具箱第 5 页签「自动航路」，合并独立版 DSPAutoRoute：按当前供需自动增删星际物流塔航路、调度倍率 1~10 拉长派船间隔、忽略气态采集站开关、一键恢复官方默认；只动自建的 [auto] 航路，手动航路永不删；航路列表全量列出；开关一动立刻重算；默认关）
+30. 宠物（工具箱第 6 页签「宠物」：机甲猫跟随机甲小跑/坐卧/瞬移防掉队，奇异方块随行挖矿 + 被黑雾攻击后自动还击；无快捷键，页签即全部入口）
 
 以上功能快捷键都可以自由更改。
 
@@ -108,7 +92,7 @@
 
 ### 2. 蓝图工具箱（Alt+5 开关窗口）
 
-打开「妙妙蓝图工具箱」窗口，里面是蓝图的各种变换工具，五个页签：「偏移工具」「自动农场」「戴森球设置」「自动航路」和「快捷键和功能开关」。
+打开「妙妙蓝图工具箱」窗口，里面是蓝图的各种变换工具，六个页签：「偏移工具」「自动农场」「戴森球设置」「自动航路」「宠物」和「快捷键和功能开关」。
 
 **坐标偏移**：把整张蓝图沿 X/Y/Z 平移。输入框支持 4 位小数，可以反复叠加（工具会记录累计净偏移）。每次操作后都能点「还原到读取时的状态」一键撤销。
 
@@ -400,6 +384,15 @@
 - **配置与让位**：三项设置存在 `DSPBlueprintOffset.cfg` 的「自动航路/AutoRoute」下；
 
 ---
+### 30. 宠物
+
+工具箱主窗口第 6 个页签「**宠物**」。没有快捷键、没有独立浮窗——页签就是全部入口。
+
+- **页签内容**：总开关（绿=开）、宠物列表（每行：图标 + 名称 + 一句描述 + 当前标记「当前」）、点选即切换宠物、底部错误/状态行（上次异常显示在这里，不刷屏）。列表带滚动条，宠物再多也不撑爆窗口。
+- **机甲猫**：程序化低多边形橘猫，无外部模型文件（0 额外体积），网格用 Unity 基本体运行时拼装、动画全代码驱动——机甲走猫小跑（对角步态 + 身体起伏），机甲停猫坐下呼吸摇尾巴，距离超过瞬移距离（默认 15m）直接瞬移防掉队，到位后转身看机甲。**航行时自动隐藏、落地恢复**。
+- **奇异方块**：程序化立方体宠物，跟随漂移 + 随行挖矿（自动给附近的机甲无人机补挖矿订单，加速采集）；被黑雾单位攻击后进入战斗模式自动还击（发射弹丸、带攻击冷却与仇恨目标距离上限）。
+- **配置**：「猫宠物/PetCat」「奇异方块/StrangeCube」两个 cfg 节，设置在游戏里改了立即生效。
+- **联机**：纯客户端视觉层，Nebula 联机各端各自渲染、零同步风险；Update 全程 try/catch 自兜底，出错自动停用不影响游戏。
 
 ### 快捷键一览
 
@@ -486,11 +479,11 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Zip
 
 ### Hi there
 
-I'm MiaoMiaoOnTheRoad (Douyin@MiaoMiaoOnTheRoad), a Dyson Sphere Program player obsessed with extreme-dense blueprint layouts.
+I'm MiaoMiaoOnTheRoad, a Dyson Sphere Program player obsessed with extreme-dense blueprint layouts.
 
 This toolbox had no grand ambitions at first: several small mods had overlapping features and configs scattered everywhere, so I merged them into a single DLL to keep things manageable. Then the "wouldn't it be nice if this were a little smoother" moments kept piling up during play, and I just kept writing them in — that's how it grew into this all-in-one pack: belt spacing, blueprint toolbox, drag alignment, free placement across tropics, hover coordinates, no-collision placement, hide buildings, planet compass, stats overlay, precise belt height, hover belt, instant build, builder mode, belt cutter, vein burier, sorter advance, planet x-ray, underground cleaner, belt cargo grab, and giant miner global placer — all in one package.
 
-If this mod helps you, please follow me on Douyin! ❤❤❤❤❤
+If this mod helps you, have fun with it!
 Some ideas were borrowed from great modders like Soar and Shi Sang — many thanks to them all! In particular, the instant-build batching and the "reset planet / filter demolish" flow are derived from Soar's (soarqin's) DSP_Mods code (MIT, see THIRD-PARTY-NOTICES).
 The UI follows the game language (Chinese/English). Requires BepInEx 5.4.17.
 
@@ -499,39 +492,8 @@ All feature toggles and hotkeys live in the in-game "Miao Blueprint Toolbox" win
 ---
 
 ### Recent updates
-- **New feature: ray-receiver "sun-angle recompute interval" slider 1~30 (4.6.0)**: a new slider at the top of the Dyson Sphere page's ray angle calculator — **it throttles the vanilla per-frame sun-angle recompute**. Vanilla recomputes the sun-direction·receiver-facing angle match for every ray receiver every game tick (`EnergyCap_Gamma_Req`, phase 1201), which is pure CPU waste for large receiver fleets + big Dyson spheres; the sun's relative direction barely moves per tick. The slider is the recompute interval N ticks (**1 = every frame, vanilla, the default**; N = a true recompute only once every N ticks, other ticks **linearly extrapolate** the sun-angle result (interpolated from the last real recompute, so the request power changes smoothly every tick instead of stepping once per N ticks — this fixed the receiver "flicker" the first 4.6.0 build had). The strength formula is untouched (slope stays vanilla 6); only the direction-match recomputes are throttled; interval 1 takes a fast path bit-identical to vanilla. **SampleAndHoldSim compatible**: when that mod is detected the slider yields automatically (its own 20-tick throttle layer takes over; re-enter the game after removing it and this slider resumes). Multi-threaded live measurement: 2.69M calls, only 3.5% real recomputes (≈1/30). The setting lives in `DSPBlueprintOffset.cfg` under "GammaAngleInterval". If a game update changes the method signature, the patch simply fails to attach and vanilla runs untouched (graceful skip).
-- **Auto route "nearest-first queue + multithreading for big saves"**: each demanding planet no longer links just one nearest supplier — it links its N nearest supply planets in ascending distance order ("Nearest N" slider 1~5, default 1 = nearest only, preserving the old behaviour), **nearest first in the queue, the next-nearest covering any shortage**. Distance computation switches to **multithreading** on big saves (station count > 256): parallel supply/demand aggregation + parallel distance sorting (reusing the giant-miner's proven lock-free `Parallel.For` pattern), while route write-back stays single-threaded for safety; **if supply/demand is unchanged an incremental cache skips the whole recompute**, so the steady state costs almost nothing. Small saves take the single-threaded path with zero threading overhead. Added per-phase timing probes (aggregate / sort / apply / RefreshTraffic, in ms).
-- **Optimized giant-miner "automatic satellite substation": coverage sharing, fewer substations**
-- **New "Oil well auto-placement" (merged into the giant-miner filter window)**
-- **Merged "Orbital collector auto-placement" (formerly the standalone DSPGasCollectorPlacer 1.0.0)**: places orbital collector ghosts on evenly-spaced points of the current gas / ice giant's orbit (latitude-band self-avoiding lattice + golden-angle spiral fallback), assembled by construction drones; frame-sliced so it never stutters, with a session guard. **The standalone floating panel and its Ctrl+Shift+G hotkey are gone** — the controls (count 40~494 input + Apply, Start placing / Cancel buttons, planet hint and status line) now live directly in the toolbox main window's "Hotkey settings" page and are driven by buttons; the count is stored in `DSPBlueprintOffset.cfg` under "气态采集站摆放". When the standalone DSPGasCollectorPlacer is installed, the toolbox takes over (disables its floating panel and hotkey) so you operate everything from the toolbox. Wired into both the IMGUI and UGUI render layers. The "Reset all hotkeys" button now sits at the very bottom of this page.
-- **Auto research queue fixes (three confirmed bugs, verified by headless A/B simulation)**: ① **The final level of the stress tech was never enqueued** — the demand formula subtracted the current level and then subtracted the "currently researching" tech again, but the in-flight entry is already counted in the queued count, so it was deducted twice: with only the last level left the demand computed to 0 and it never entered the queue, and while researching one level was always missing; it is now `maxLevel - curLevel + 1 - queuedCount`, matching vanilla semantics. ② **Upgrade-fill wrongly excluded "last-level-only" techs** — the `curLevel >= maxLevel` filter also dropped the final level of multi-level techs and every single-level tech, so they were never filled even as the sole candidate; the filter is removed and vanilla `CanEnqueueTech` is the only gate. ③ **Enqueue log level off-by-one** — the logged level was one higher than the level actually enqueued (enqueuing level 1 showed Lv2/2); it now reports the new entry's real level.
-- **Code-audit fixes (five confirmed bugs)**: ① **The Nebula respawn shield was never actually installed** — detection matched the r2modman package name "NebulaMultiplayerMod" as a substring, but Nebula's real assembly names are NebulaModel/NebulaNetwork/NebulaPatcher/NebulaWorld, none of which contains it, so detection was always false; it now matches the "Nebula" prefix, making the 4.3.4 multiplayer death-respawn crash fix actually take effect. ② **Tropic belt spacing: old-config direction migration never ran** — BepInEx's Bind saves immediately when binding a new key, so re-reading the "source version" from disk always returned the just-written current version and the pre-1.0.4 reversed defaults (equator 1.6 / pole 1.8) were never corrected; the gate now uses the marker-presence flag captured before binding plus the old marker value adopted at bind time. Configs already stamped by 4.2.72–4.3.4: delete the ConfigVersion line in TropicBeltSpacing.cfg and restart to trigger the correction. ③ **Belt-height / blueprint-offset windows showed mixed languages after a game language switch** — static text (title, axis labels, buttons) was written only at window build time and stayed in the old language while dynamic lines followed every frame; both windows now subscribe to the font-rebuild broadcast and rebuild on language change. ④ **Hotkey parsing now rejects combos with more than 4 modifiers** — the combo fingerprint only encodes the first 4 modifiers, so a 5-modifier combo collided with the "same main key + first 4 modifiers" combo and they shared press state, triggering each other. ⑤ Filter-demolish progress "（失败 N)" paired a full-width Chinese opening bracket with a half-width closing one; brackets are now paired per language.
-- **Fixed the null-reference crash on death-respawn when playing with Nebula (multiplayer)**. `0.10.35` moved the respawn animation logic back into `ArmorWreckage.RespawnLogic`, but Nebula 0.9.x still runs its old inlined copy inside a prefix on `MechaArmorModel.WreckagesRespawnLogic` without null checks — at respawn the mecha is in wreckage state, so `partModels/boneModels[armorId]` can be null, throwing `NullReferenceException` (`at WreckagesRespawnLogic_Prefix [0x00076]`) and breaking the respawn flow. The toolbox now ships a "Nebula wreckage respawn shield": it takes over that method at a higher priority, null-checks every wreckage, then calls the vanilla `RespawnLogic`; a wreckage with a missing model just skips its own animation. Nothing is patched when Nebula is absent, and the cfg entry `Compatibility Shield / Nebula Wreckage Respawn Shield` can turn it off.
-- **Fixed the Harmony error when patching `TickSkillLogic`**. The old transpiler passed a `CodeInstruction` as the operand of the branch it inserted, so Harmony failed while emitting the method with `The operand is none of the supported types!`. It now uses `ILGenerator.DefineLabel()` for a real label (the return label is fixed before the transpiler runs), and the patch loads normally — look for "TickSkillLogic 判空补丁已挂载" in the log.
-- **Settings are no longer reset when updating the mod**. r2modman installs/updates a mod by deleting the whole `BepInEx\plugins\<mod folder>` and unpacking the new package, which used to take the cfg stored in the plugin folder with it (`BepInEx\config` is untouched). The plugin cfg is now mirrored to `BepInEx\config\<name>.cfg.bak` as soon as it changes (within 1.5 s, plus once more on exit), and on startup, if the plugin-folder cfg is gone, the newest `.bak` is restored automatically — only newly added keys are filled in, existing values are kept.
-- **New "persistent status banner"**: a lightweight status strip at the bottom-center of the screen — white "No-collision ON — press Alt+W to disable" while no-collision placement is active, yellow "Hidden buildings: ××× — press Alt+A to cycle" while hide-buildings is in effect; the banner text follows the current hotkey in real time (cfg key changes apply instantly), it is purely visual with no sound, and it auto-hides when both features are off or you return to the main menu.
-- **New "Auto dark-fog farm"**: Ctrl+Shift+Y (or the new "Auto farm" tab in the toolbox window) opens a collection-mode picker with four modes — none (defense ring only) / distributor collects all / small tower collects all / small tower collects the 6 fog materials only — each with a real-layout thumbnail; picking one instantly builds the whole farm at Icarus's station (single-piece full-ring blueprint with zero belt gaps, rigid high-latitude placement without deformation, already-built spots skipped, white ghosts when out of materials, sorter connections auto-linked afterwards).
-- **Ranch ring auto-widens across tropic lines: radius +0.5 cells (46.5→47) when the coverage contains one**: the true circle is unchanged, plus a new check — sampling 33 points across the ring's latitude span (beacon latitude ± ring radius in radians) and comparing `DetermineLongitudeSegmentCount` row buckets against the beacon's: if any sample differs (i.e. the coverage contains a tropic line / row-bucket boundary), the radius is automatically widened to 47 cells before building; the completion toast and log note "tropic line detected, radius widened to 47 cells".
-- **The ranch ring is now a true circle (N-S width first, E-W width taken from it)**: the row-width ellipse still wasn't a circle in the user's test. Final approach per the user's instruction: use the north-south pitch (constant 1.2588 m at every latitude) as the base and take the east-west pitch as the same value, dropping the site row-width compensation — the ring is now a standard 46.5×1.2588 ≈ 58.4 m circle at any latitude, with constant diameter, uniform turret spacing, and zero kinks across tropic lines. Note: high-latitude platform rows are wider than at the equator (the game grid's own stepping), so the circle no longer hugs the east/west platform edges — edge-hugging and a true circle are mutually exclusive, and the user chose the circle.
-- **Ranch ring now uses the same math as "free placement across tropics", restoring a smooth circle across tropic lines**: The earlier per-latitude-row sampling hugged the platform edge but the east-west pitch stepped at every tropic boundary, leaving kinks and sudden turret-spacing changes in the ring (confirmed by the user's screenshot). The ring points are now parametrized in continuous longitude/latitude radian space, reusing the toolbox's BPTropicFree size-lock math: east-west arc = cell arc / cos(point latitude) — since 1/cos is continuous, crossing tropic lines causes zero jumps and zero kinks; the site's east-west row-width ratio (pEw/pNs, one table lookup at the beacon's latitude) is folded in as a constant so due-east/due-west still touch the platform's east/west edge midpoints (46.5 × center-row pitch), due-north/south = 46.5 × N-S pitch, intermediate directions transition smoothly, and the equatorial band degenerates to a perfect circle.
-- **The ranch ring now samples the grid pitch per latitude, so crossing the tropic boundaries no longer shrinks it**: the earlier ellipse used a single pitch measured at the beacon's latitude, but the ring's north/south ends cross tropic boundaries (the latitude-row borders where `DetermineLongitudeSegmentCount` steps to a new row bucket) — the platform cells on those northern rows are wider (75°→1.63 m, 76°→1.92 m), so a closed-form ellipse fell short there again. The ring is now built by marching through grid space: each direction walks 46.5 cells from the beacon, re-reading the local east-west pitch every quarter cell (formulas identical to the game's SnapTo), so the ring follows each latitude row's platform edge; due east/west/north/south are unchanged from before.
-- **Ranch ring default 46 → 46.5 cells (half-grid configs supported)**: the ellipse semi-axes now land on the centers of the outermost platform cells (cell centers sit on half-grid offsets), so laser turrets fill the platform edge instead of sitting one ring inside it; the config now accepts half-grid values (e.g. 46.5), and configs still on the old defaults (45/46) are migrated to 46.5 automatically (user-customized values are untouched).
-- **Fixed the dark-fog ranch ring shrinking at high latitudes (46-cell ring is now a 46-cell ellipse)**: decompiling `PlanetGrid.SnapTo` / `DetermineLongitudeSegmentCount` proves the player-visible platform grid has different pitches on the two axes — north-south is a constant 1.2588 m, while east-west is quantized per latitude row (45°→1.111, 50°→1.346, 70°→1.433, 75°→1.626 m, up to 2.19 m near the poles). A 46-cell platform laid at high latitude is therefore much wider than at the equator, and a circular ring (whether pitched by `CalcLocalGridSize` or a fixed 1.257 m) could never fill it — the east-west span came up to ~10 cells short. The ring is now an ellipse: east-west semi-axis = 46 × local east-west pitch, north-south semi-axis = 46 × north-south pitch (formulas replicated exactly from the game's SnapTo math), so it spans exactly 46 platform cells on both axes at any latitude; the power relay now stops at the ellipse edge as well.
-- **One-click collect now covers the 12/7 surface decorations**: after the Dec 7 game update the new decoration prototypes live in the surface-decoration array (`DoodadManager.doodads[]`, type 3); one-click collect used to iterate only the cosmic-message array (`messages[]`, type 1), so none of the new decorations could be collected. Both arrays are now iterated and collected, cooldown clearing covers surface decorations too, and the button/status text now reads "Collect all messages & decorations". Dark-fog communicators (type 2) are untouched.
-- **Auto research queue: anti-idle upgrade fill + stress-tech level wording fix**: when every regular candidate is stuck (frontier blocked by Dark Fog / non-official techs), the engine now analyzes which techs can still be leveled up (multi-level techs below max level, infinite techs) and fills the free queue slots with their next levels using the same ranking — no more idling; admission still goes through the vanilla CanEnqueueTech (level cap / queue capacity / prerequisite counting are all enforced by the game), and the Dyson-sphere stress tech's exclusive queue flow is unchanged. The stress tech's level cap now follows the current game version (in this version it no longer has 6 levels — the extra levels were split out), and all wording/behavior uses "max level" semantics.
-- **Fixed the ray receiver calculator showing ~50% on every latitude band of a new save**: the receiver's sampling window changed from "a full year" to "one rotation period (current-season single-day average)" — on fast rotators a full-year average splits day/night equally across every latitude (all bands ≈50%, physically correct but useless for siting), so only the single-day window yields a latitude gradient; tidally-locked planets give identical results in both windows, and the ejector calculator keeps its full-year window. Also fixes the axial-tilt readout being inflated 57.3× (obliquity is already in degrees at generation; the code wrongly multiplied by Rad2Deg) and fixes the mojibake in the manifest description.
-- **New "Dyson sphere settings" calculator (UGUI)**: Dyson swarm planning (one-click ~20 uniform orbits), Dyson sphere generation (paste blueprints onto a new layer / delete layers in the background), ray receiver angle calculator (optimal latitude via a 720-tick regression + animated latitude-band bars), orbit ejector calculator (orbit-number pills + annual interception rates), target-planet selection (any planet, no flying around to test), galaxy ranking leaderboard (all sphere-capable planets, high → low).
-- **New "Dark-fog ranch" (the standalone AutoFogPen 1.1.6 mod, merged in)**: Ctrl+Shift+Y builds a complete dark-fog lure ring at Icarus's feet in one press — a signal tower right underfoot (pre-configured as the aggro marker: local-star visibility, header detail, height 12.5, radius 1.5, ground+air attraction on, space threats off) + a pylon power grid (one pylon 3 cells out in front of the tower, then relay pylons stepping out at 10/20/30/40 cells) + 40 laser turrets evenly spaced on the ranch ring (default radius 46 cells, auto-adjusted to the planet's real grid size) with supply pylons auto-filled between every 4 turrets. With materials it builds for real; without, the spot gets a white ghost to finish by hand. Toggle/hotkey on the Hotkeys & Toggles tab; 6 striker camps are kept by default so only Strikers spawn; auto-sleeps when the standalone AutoFogPen is installed.
-- **One-click collect all message decorations**: a new button on the Hotkeys & Toggles tab collects every cosmic message's decoration straight into your inventory (calls the vanilla TryCollectDecoration with ignore-distance, no per-message approaching; click again freely while the cooldown is zeroed).
-- **Mark all cosmic messages as found**: every cosmic message is put through the vanilla "found" flow (the vanilla RegisterDoodadObjFounded is invoked — flags recorded, decoration prototype saved, vanilla auto-pin preference respected; no items are granted), so every unknown "?" on the starmap turns into the proper vanilla "Cosmic Message" marker; decorations are still collected by approaching and using the vanilla "collect" button (instant thanks to the cooldown fix). Default on, cfg「讯息全部标记为已找到」to disable (no hotkey).
-- **Instant message reward**: no more ~1-hour collection cooldown after approaching a cosmic message — the decoration can be grabbed right away (the vanilla cooldown lives in DoodadData.decorationReadyTick; pending cooldowns are zeroed every frame, already-collected state untouched). Default on; toggle it on the hotkeys tab.
-- **Adapted to the official 0.10.35.29642 update**
-- **Auto research queue**: auto-fills the research queue to the official standard (checks every 3 seconds, leaves 1 manual slot, Ctrl+Shift+H toggles, default off)
-- **Fixed the crash that always sent the UGUI toolbox window back to IMGUI on first open**: the tab-0 segmented rows (X/Y anchors, rotation, etc.) were built before the shared UI collections were initialized, throwing a null-reference exception that fell the whole window back to IMGUI — the collections are now cleared and rebuilt before both tabs are built, so UGUI rendering actually takes effect.
-- **All heavy scans are now multithreaded**: the ground-style histogram of one-click vein bury / restore and the entity scan of the underground cleaner have been upgraded to multithreaded parallel scans (auto-enabled on big planets, serial on small ones, automatic serial fallback on any exception — results are identical to the serial path); together with the filter-demolish building stats and the giant-miner placement solver, every heavy scan / computation in the toolbox now uses all cores.
-- **All interfaces upgraded to UGUI rendering**: the toolbox main window, giant-miner filter window, blueprint offset, belt height, hover belt, hover coordinates, compass and stats overlay have all moved to UGUI. Compared with the old IMGUI (immediate mode: every frame the CPU re-layouts, re-typesets and re-generates vertices — 8 persistent interfaces meant a constant CPU tax), UGUI is retained-mode: UI elements persist, meshes are only rebuilt when something changes, and cached text meshes are batched and handed to the GPU — so text is crisp, high-resolution friendly, and the interfaces themselves no longer affect frame rate; a config option switches back to IMGUI ("UI/Interface Interface render mode", effective immediately, and any broken interface automatically falls back so nothing becomes unusable). All buttons now have a press-bounce animation; clicking a numeric field highlights it, shows a bright yellow caret and jumps the caret to the end of the number.
-- **New "Giant miner global placer"**: Ctrl+Shift+T places giant miners on every vein across the planet in one go — auto foundation, optional satellite substation, 300% mining speed after completion, fully multithreaded. Auto-sleeps when the standalone mod is installed.
-- **New "Filter demolish"**: a funnel button in demolish mode batch-demolishes buildings by type — multithreaded planet-wide scan, type search / select-all, 100% refunds through the vanilla pipeline, frame-budgeted and lag-free. Auto-sleeps when the standalone mod is installed.
+
+- New pet system: a "Pets" tab in the toolbox window — a mecha cat that follows your mecha and a strange cube pet that assists mining and fights back against the dark fog; purely client-side. See feature 30 for details.
 
 ---
 
@@ -574,6 +536,7 @@ To update, just overwrite the DLL. All cfg files are backward compatible; migrat
 27. Dyson sphere settings calculator (swarm planning / sphere generation / ray receiver angles / orbit ejector angles; target-planet selection + galaxy ranking; UGUI)
 28. Oil well auto-placement (merged into the giant-miner filter window Ctrl+Shift+T: per-well pump-blueprint stamping + skip underwater wells + powered by the blueprint's own Tesla towers with satellite substations only as relays, shared module PowerGridKit)
 29. Auto route (toolbox tab 5, merged from the standalone DSPAutoRoute: auto add/remove interstellar logistics routes from current supply and demand, dispatch multiplier 1~10, ignore-orbital-collector toggle, one-click restore to vanilla; only its own [auto] routes are touched, manual routes are never removed; the route list shows everything; toggles take effect immediately; default off)
+30. Pets (toolbox tab 6 "Pets": the mecha cat trots/sits/teleports to keep up, the strange cube assists mining and retaliates against dark-fog attacks; no hotkey, the tab is the entry point)
 
 All of the above hotkeys can be freely changed.
 
@@ -597,7 +560,7 @@ Automatically enlarges belt node spacing while pulling belts — fewer belts for
 - F9 toggles all spacing logic at once, and the toolbox "Hotkeys & Toggles" tab has the same master toggle (always in sync). Fine knobs in the cfg: SkipClimb, SkipVertical (hand special terrain to vanilla), LogSpacing (logging), etc. When spacing is OFF, pulling a belt shows a throttled reminder (max once per 10 minutes) so you never wonder why it's off.
 
 **2. Blueprint toolbox (Alt+5 toggles the window)**
-Opens the "Miao Blueprint Toolbox" window with the blueprint transform tools. Two tabs: "Tools" and "Hotkeys & Toggles".
+Opens the "Miao Blueprint Toolbox" window with the blueprint transform tools. Six tabs: "Tools", "Auto farm", "Dyson sphere settings", "Auto route", "Pets" and "Hotkeys & Toggles".
 
 **Offset**: translate the whole blueprint along X/Y/Z. Input boxes accept 4 decimals and operations stack (the net offset is tracked). Every operation can be undone with one click via "restore to loaded state".
 
@@ -861,6 +824,15 @@ The fifth tab of the toolbox window is **Auto route**. No hotkey, no separate fl
 - **Config and yielding**: the three settings live in `DSPBlueprintOffset.cfg` under "自动航路/AutoRoute";
 
 ---
+### 30. Pets
+
+The sixth tab of the toolbox window is **Pets**. No hotkey, no separate floating panel — the tab is the whole entry point.
+
+- **The tab**: master toggle (green = on), pet list (each row: icon + name + one-line description + a "current" marker), click a row to switch pets, and an error/status line at the bottom (the last exception shows there, no spam). The list scrolls, so any number of pets fits.
+- **Mecha cat**: a procedural low-poly orange cat with no external model files (0 extra size) — the mesh is assembled from Unity primitives at runtime and all animation is code-driven: trotting while the mecha walks (diagonal gait + body bob), sitting and breathing with a wagging tail when it stops, teleporting when farther than the teleport range (default 15 m), then turning to look at the mecha. **Auto-hidden while sailing, restored on landing.**
+- **Strange cube**: a procedural cube pet that drifts alongside and assists mining (it feeds extra mining orders to nearby construction drones, speeding up gathering); when a dark-fog unit attacks you it enters combat mode and auto-retaliates (fires projectiles with attack cooldown and a hatred-range cap).
+- **Config**: the "猫宠物/PetCat" and "奇异方块/StrangeCube" cfg sections; changes made in-game apply instantly.
+- **Multiplayer**: pure client-side visuals — under Nebula each client renders its own pet, zero sync risk; the whole Update is wrapped in try/catch and self-disables on error so it can never hurt the game loop.
 
 ### Hotkeys
 
