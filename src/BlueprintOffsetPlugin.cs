@@ -432,7 +432,6 @@ namespace DSPBlueprintOffset
                         {
                             GammaAngleRateFeature.Init(_pluginConfig);   // 射线接收角度倍率（cfg 先绑好，UI/补丁随时可读）
                             _harmony.PatchAll(typeof(Patch_GammaAngleRate));
-                            _harmony.PatchAll(typeof(Patch_EcgWatch));   // m08230 发电相观察探针（测试钩子）
                             LogToolbox("射线接收角度倍率补丁已挂载（斜率 6→6×倍率，默认 1=原版）。");
                         }
                         catch (Exception exGamma)
@@ -1677,7 +1676,7 @@ namespace DSPBlueprintOffset
             BpQuickOffsetUse.Tick();
             BpQuickOffsetUse.UguiTickOffset(); // 偏移窗口 UGUI 每帧同步（UI/Mode=IMGUI 时自动空转）
 
-            // 宠物系统（4.8.0 合并自 DSPMiaoPet）：航行隐藏/测试钩子/方块战斗还击/UIHARNESS 心跳
+            // 宠物系统（4.8.0 合并自 DSPMiaoPet）：航行隐藏/方块战斗还击
             // （调用序沿用独立版 MiaoPetPlugin.Update；浮窗与 F8 热键已丢弃，页面在工具箱「宠物」页签）
             PetFeature.Tick();
 
@@ -5863,7 +5862,6 @@ namespace DSPBlueprintOffset
         private const float MaxOffsetZ = 48.1f;
     }
 }
-
 
 
 
