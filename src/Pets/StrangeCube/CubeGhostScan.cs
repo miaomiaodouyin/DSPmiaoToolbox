@@ -47,7 +47,7 @@ namespace DSPBlueprintOffset
         private static volatile bool _running;
         private static Snapshot _snap;             // 仅主线程写、工作线程读
 
-        // ---- 诊断（PetTestHook 读取）----
+        // ---- 诊断 ----
         internal static long ScansDone;
         internal static long ScanMsSum;
         internal static int ScanMsMax;
