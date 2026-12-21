@@ -1,11 +1,8 @@
-// ✅<热更新> 猫行为大脑 v10 —— 一份源码两处编译：
-//   1) 编进主 DLL（默认大脑，随正式包发布）；
-//   2) build-hot.ps1 单独编成 CatHot.dll → PetTestHook.HotLoad() 运行时热替换，
-//      改行为 → 秒级编译 → 游戏内注入 → PetInfo/PetShot/PetMetrics 验证，全程不退出游戏。
+// 猫行为大脑 v10 —— 编进主 DLL 随正式包发布。
 // Tick 内含：状态机推进 + 移动目标 + 贴地/碰撞后置 + 朝向 + 全套程序化动画。
 // 依赖 MechaPetCat 的公共面：Env* 环境快照（主类每帧算好）、内部状态字段、Enter/PickIdle/
 // StartPounce/SnapToGround/SnapToTerrain/GroundRadius/FaceTo/SetHeadLocal/ResolveBuildingCollision。
-// 热替换安全：状态字段全在 MechaPetCat 上，换大脑后行为无缝继续；Mono 无法卸载程序集，
+// 状态字段全在 MechaPetCat 上，行为无缝继续；Mono 无法卸载程序集，
 // 每次热替换泄漏旧程序集（~几十 KB），开发会话内可忽略。
 //
 // v10「活物化」要点（r0 基线实测 snapMax.leg=117°/帧、idleAlive=0.50 后针对性改造）：
