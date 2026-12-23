@@ -15,8 +15,10 @@ namespace DSPBlueprintOffset
     {
         private static ConfigEntry<bool> _cfgGate;
 
-        // 测试注入：0=自动探测（默认），1=强制单机，2=强制主机，3=强制客户端
+        // 测试注入（仅仿真构建）：0=自动探测（默认），1=强制单机，2=强制主机，3=强制客户端
+#if SIMHOOK
         internal static int TestForceMode;
+#endif
 
         private static bool _mpActive;      // Nebula 会话活跃
         private static bool _hostKnown;     // 主机身份是否成功判定
@@ -41,9 +43,11 @@ namespace DSPBlueprintOffset
         {
             get
             {
+#if SIMHOOK
                 if (TestForceMode == 1) return true;   // 强制单机
                 if (TestForceMode == 2) return true;   // 强制主机
                 if (TestForceMode == 3) return false;  // 强制客户端
+#endif
                 if (_cfgGate != null && !_cfgGate.Value) return true; // 用户显式关闭安全门
                 Refresh();
                 return !_mpActive || (_hostKnown && _isHost);
@@ -53,9 +57,11 @@ namespace DSPBlueprintOffset
         /// <summary>状态串（诊断/测试/UI）：single / host / client。</summary>
         internal static string Status()
         {
+#if SIMHOOK
             if (TestForceMode == 1) return "single";
             if (TestForceMode == 2) return "host";
             if (TestForceMode == 3) return "client";
+#endif
             Refresh();
             if (!_mpActive) return "single";
             if (_hostKnown) return _isHost ? "host" : "client";

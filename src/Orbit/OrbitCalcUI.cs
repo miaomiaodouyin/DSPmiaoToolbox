@@ -38,14 +38,16 @@ namespace DSPBlueprintOffset
             L10n.T("戴森球生成", "Sphere Layers"),
             L10n.T("射线角度计算器", "Ray Receiver"),
             L10n.T("轨道弹射计算器", "Orbit Ejector"),
+            L10n.T("建设进度", "Build Progress"),
         };
-        // 四子页签四种颜色（用户 m01480）：蓝=云规划，紫=球生成，绿=射线角度，橙=弹射计算
+        // 五子页签五种颜色（用户 m01480 起）：蓝=云规划，紫=球生成，绿=射线角度，橙=弹射计算，青=建设进度
         private static readonly Color[] TabColors =
         {
             new Color(0.16f, 0.42f, 0.78f, 0.97f),
             new Color(0.52f, 0.30f, 0.75f, 0.97f),
             new Color(0.16f, 0.52f, 0.24f, 0.97f),
             new Color(0.85f, 0.45f, 0.10f, 0.97f),
+            new Color(0.14f, 0.60f, 0.58f, 0.97f),
         };
 
         // 说明长文（UGUI 内嵌与 IMGUI 回退共用，单一来源；m19492 属性化接 L10n）
@@ -89,7 +91,7 @@ namespace DSPBlueprintOffset
             "<color=#FF7369>纬度带</color>联合周期窗口平均发射占比（公转×自转 · 720 时刻，+90° → −90°）", // 用户 m01099；m19208 纬度带三字红；m19886 全年→单日仅射线；弹射器按联合周期（m25439 方向）
             "<color=#FF7369>Latitude band</color> joint-period avg launch share (orbit×spin · 720 ticks, +90° → −90°)");
 
-        private int _tab;   // 子页签：0=云规划 1=球生成 2=射线 3=弹射
+        private int _tab;   // 子页签：0=云规划 1=球生成 2=射线 3=弹射 4=建设进度
 
         // ================= 业务状态（扫描/规划/贴蓝图，UGUI 与 IMGUI 共用） =================
         private GammaScanner _gamma;
@@ -122,8 +124,8 @@ namespace DSPBlueprintOffset
         private Font _embFont;
         private Sprite _pillSpr;           // 自建胶囊 sprite（本类所有，teardown 销毁）
         private Text _txtPlanet, _txtStatus;
-        private readonly Button[] _subBtns = new Button[4];
-        private readonly RectTransform[] _tabPanes = new RectTransform[4];
+        private readonly Button[] _subBtns = new Button[5];
+        private readonly RectTransform[] _tabPanes = new RectTransform[5];
 
         // 子页签 0：戴森云规划
         private Text _cloudInfo, _cloudDesc;
@@ -165,6 +167,36 @@ namespace DSPBlueprintOffset
         private Button _btnGammaRank, _btnEjRank;
         private RectTransform _rankGammaRect, _rankEjRect;
         private RankBoard _rankGammaBoard, _rankEjBoard;
+
+        // 子页签 4：戴森球建设进度（用户：筛选有戴森球的星系，结构/细胞/总体三种进度条）
+        private Text _progHint, _progDetail;
+        private float _stDumpT;   // 无球诊断节流
+        private readonly List<Button> _progBtns = new List<Button>();   // 星系选择胶囊（容量 15，5 列×3 行）
+        private int _progSel;
+        private ProgressBars _progBars;
+        // —— 成就版式（用户 mockup：里程碑墙 + 本次纪录 + 速率徽章，替代旧信息块）——
+        private RectTransform _achRoot;                    // 成就区容器（整体显隐）
+        private Text _progRate;                            // 速率徽章 ▲/▼
+        private readonly Text[] _recV = new Text[3];       // 纪录卡数值（峰值/最快增速/累计发电）
+        private readonly Text[] _recS = new Text[3];       // 纪录卡副注
+        private readonly Image[] _msBg = new Image[8];     // 里程碑格底
+        private readonly Image[] _msFill = new Image[8];   // 里程碑进度条填充
+        private readonly Text[] _msName = new Text[8];
+        private readonly Text[] _msProg = new Text[8];
+        private readonly bool[] _msWas = new bool[8];      // 上次已达成（检测新达成→闪亮）
+        private int _flashIdx = -1;
+        private float _flashUntil;
+        private double _recPeak;                           // 会话峰值发电 W
+        private string _recPeakAt = "";
+        private double _recRate;                           // 会话最快增速 W/min
+        private double _instRate;                          // 当前 1 分钟趋势 W/min
+        private double _lastAllW;
+        private float _lastAllT = -999f;
+        private bool _lastValid;
+        private int _nRate;
+        private double _cumJ;                              // 会话累计发电 J（allW·dt 积分）
+        private ProgGraph _progGraph;             // 发电三条滚动折线（壳层/云/全星系总）
+        private float _lastProg = -10f;   // 进度页 0.5s 节流（数据变化慢）
         private bool _rankRunning;            // 评分进行中（Update 分帧推进）
         private bool _rankGammaMode;          // true=射线接收器评分，false=轨道弹射器评分
         private List<PlanetData> _rankPlanets;
@@ -191,6 +223,7 @@ namespace DSPBlueprintOffset
 
         private void Update()
         {
+            SelfTestTick();   // mST：DSPMIAO_SELFTEST=1 时读档后自动开窗跳进度页（无人值守复现崩溃用）
             // 分帧扫描步进：只在主窗口可见且停在「戴森球设置」页签时推进，其余时刻零开销
             BlueprintOffsetPlugin p = BlueprintOffsetPlugin.Instance;
             if (p == null || !p._showWindow || p._uiTab != 1) return;
@@ -247,10 +280,122 @@ namespace DSPBlueprintOffset
             return GameMain.instance != null && GameMain.data != null && GameMain.data.localPlanet != null && GameMain.data.localPlanet.star != null;
         }
 
+        private float _stInGameT;  // 自检：进游戏累计秒
+        private bool _stDone;
+        private float _stLoadT = -10f;
+        private int _stLogged;
+        private int _stLoadStage;  // 自检读档：0=开窗 1=选条目载入
+
+        /// <summary>自检：按类型名找场景内实例（含未激活，跳过 prefab）。</summary>
+        private static MonoBehaviour FindSceneInstance(string typeName)
+        {
+            MonoBehaviour[] all = Resources.FindObjectsOfTypeAll<MonoBehaviour>();
+            for (int i = 0; i < all.Length; i++)
+            {
+                MonoBehaviour mb = all[i];
+                if (mb != null && mb.GetType().Name == typeName && mb.gameObject.scene.IsValid()) return mb;
+            }
+            return null;
+        }
+
+        /// <summary>自检模式（环境变量 DSPMIAO_SELFTEST=1）：主菜单自动点“继续”读档，进游戏 12s 后开窗→戴森球页→进度子页签。</summary>
+        private void SelfTestTick()
+        {
+            if (_stDone) return;
+            // mST：标记文件开关（插件目录 selftest.on），环境变量经 Steam 间接启动时不可靠
+            string marker = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(GetType().Assembly.Location), "selftest.on");
+            if (!System.IO.File.Exists(marker)) return;
+            if (_stLogged == 0) { _stLogged = 1; Debug.Log("[ST] 自检模式 ON（标记文件存在）"); }
+            if (!InGame())
+            {
+                _stInGameT = 0f;
+                float now = Time.realtimeSinceStartup;
+                if (now - _stLoadT > 6f)
+                {
+                    _stLoadT = now;
+                    TryAutoLoad();
+                }
+                return;
+            }
+            _stInGameT += Time.deltaTime;
+            if (_stInGameT < 12f) return;
+            _stDone = true;
+            Debug.Log("[ST] 0 自检触发：开窗→戴森球页→进度子页签");
+            BlueprintOffsetPlugin p = BlueprintOffsetPlugin.Instance;
+            if (p != null) { p._showWindow = true; p._uiTab = 1; }
+            SubTab = 4;
+            ForceUi();
+        }
+
+        /// <summary>取存档条目的文件名（反射常见属性名，取不到返回空串）。</summary>
+        private static string EntryName(object entry)
+        {
+            if (entry == null) return "";
+            string[] props = { "saveName", "fileName", "name", "title" };
+            foreach (string p in props)
+            {
+                var pi = entry.GetType().GetProperty(p, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                if (pi != null && pi.GetValue(entry) is string s && s.Length > 0) return s;
+            }
+            return "";
+        }
+
+        /// <summary>主菜单反射触发“继续游戏”（无人值守读档）。</summary>
+        private void TryAutoLoad()
+        {
+            try
+            {
+                // 两段式：先点开“载入游戏”窗口，再选第一条存档 → LoadSelectedGame()
+                if (_stLoadStage == 0)
+                {
+                    MonoBehaviour menu = FindSceneInstance("UIMainMenu");
+                    System.Reflection.MethodInfo open = menu == null ? null : menu.GetType().GetMethod("OnLoadGameButtonClick",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    if (open == null) { Debug.Log("[ST] 未找到 UIMainMenu.OnLoadGameButtonClick"); return; }
+                    Debug.Log("[ST] 打开载入游戏窗口");
+                    open.Invoke(menu, null);
+                    _stLoadStage = 1;
+                    _stLoadT = Time.time;
+                    return;
+                }
+                // stage 1：等窗口条目就绪
+                MonoBehaviour win = FindSceneInstance("UILoadGameWindow");
+                if (win == null) { Debug.Log("[ST] 载入窗口未出现"); _stLoadStage = 0; return; }
+                System.Reflection.FieldInfo entriesF = win.GetType().GetField("entries",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                System.Collections.IEnumerable entries = entriesF == null ? null : entriesF.GetValue(win) as System.Collections.IEnumerable;
+                object first = null;
+                if (entries != null)
+                    foreach (object e in entries)
+                    {
+                        if (e == null) continue;
+                        // 跳过 _autosave/_autosave_errored/_lastexit 等自动档（损坏档常排最前导致读档失败循环）
+                        if (EntryName(e).StartsWith("_")) continue;
+                        first = e; break;
+                    }
+                if (first == null) { Debug.Log("[ST] 载入窗口条目未就绪"); return; }
+                var selProp = first.GetType().GetProperty("selected"); if (selProp != null) selProp.SetValue(first, true);
+                System.Reflection.MethodInfo load = win.GetType().GetMethod("LoadSelectedGame",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                if (load == null) { Debug.Log("[ST] 未找到 LoadSelectedGame"); return; }
+                Debug.Log("[ST] 自动读档触发（LoadSelectedGame）");
+                load.Invoke(win, null);
+                _stLoadStage = 0;
+                _stLoadT = Time.time + 24f;   // 已发起读档：30s 内不再重试（含读盘时间）
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[ST] 自动读档失败：" + ex);
+            }
+        }
+
         // ================= IMGUI 回退渲染用的公开访问器（同一套状态与逻辑） =================
 
         /// <summary>子页签：0=戴森云规划 1=戴森球生成 2=射线角度 3=轨道弹射。</summary>
-        public int SubTab { get { return _tab; } set { _tab = Mathf.Clamp(value, 0, 3); } }
+        public int SubTab { get { return _tab; } set { _tab = Mathf.Clamp(value, 0, 4); } }
+
+        /// <summary>建设进度页当前选中的星系序号（IMGUI 兜底版与 UGUI 共用）。</summary>
+        public int ProgressSel { get { return _progSel; } set { _progSel = Mathf.Max(0, value); } }
         public string StatusText { get { return _status; } }
         public string LogText { get { return _log; } }
         public ScanOutput GammaOutput { get { return _gamma != null && _gamma.Output != null && _gamma.Output.done ? _gamma.Output : null; } }
@@ -659,18 +804,19 @@ namespace DSPBlueprintOffset
                 float y = 0f;
                 _txtPlanet = NewLabel(container, "orbPlanet", 8f, y, 464f, 50f, 12, TextSub, font, true); y += 54f;
 
-                // 子页签胶囊 ×4（110×24，x = 8 + i*114，末列到 460 ≤ 464）
-                for (int i = 0; i < 4; i++)
+                // 子页签胶囊 ×5：前 4 个一行（110×24，x = 8 + i*114），第 5 个「建设进度」独占第二行
+                for (int i = 0; i < 5; i++)
                 {
                     string name = TabNames[i];
                     int idx = i;
-                    _subBtns[i] = UguiKit.NewPill(container, "osub" + i, 8f + i * 114f, y, 110f, 24f, name, 12, _pillSpr,
+                    _subBtns[i] = UguiKit.NewPill(container, "osub" + i,
+                        i < 4 ? 8f + i * 114f : 8f, i < 4 ? y : y + 26f, 110f, 24f, name, 12, _pillSpr,
                         Neutral, font, () => { _tab = idx; ForceUi(); }); // m01903：页签点击绕过 10Hz 节流，高亮零延迟
                 }
-                y += 28f;
+                y += 56f;
 
                 float paneTop = y;
-                for (int i = 0; i < 4; i++)
+                for (int i = 0; i < 5; i++)
                     _tabPanes[i] = UguiKit.NewRect(container, "opane" + i, 0f, paneTop, 480f, 100f);
 
                 // 构建（返回各自量高，容器取最大——无裁剪 mask，过高也不会截断）
@@ -679,7 +825,9 @@ namespace DSPBlueprintOffset
                 hMax = Mathf.Max(hMax, BuildSpherePane(_tabPanes[1], _pillSpr, font));
                 hMax = Mathf.Max(hMax, BuildGammaPane(_tabPanes[2], _pillSpr, font));
                 hMax = Mathf.Max(hMax, BuildEjectorPane(_tabPanes[3], _pillSpr, font));
-                for (int i = 0; i < 4; i++) _tabPanes[i].sizeDelta = new Vector2(480f, hMax);
+                hMax = Mathf.Max(hMax, BuildProgressPane(_tabPanes[4], _pillSpr, font));
+                Debug.Log("[ST] 构建完成 hMax=" + hMax);   // mST：自检 checkpoint
+                for (int i = 0; i < 5; i++) _tabPanes[i].sizeDelta = new Vector2(480f, hMax);
 
                 y = paneTop + hMax;
                 _txtStatus = NewLabel(container, "orbStatus", 8f, y, 464f, 18f, 12, TextSub, font, true);
@@ -709,7 +857,7 @@ namespace DSPBlueprintOffset
             _embH = 0f;
             _embFont = null;
             _txtPlanet = null; _txtStatus = null;
-            for (int i = 0; i < 4; i++) { _subBtns[i] = null; _tabPanes[i] = null; }
+            for (int i = 0; i < 5; i++) { _subBtns[i] = null; _tabPanes[i] = null; }
             _cloudInfo = null; _cloudDesc = null; _btnCloud = null; _txtSailLife = null;
             _layerBtns.Clear();
             _sphereInfo = null; _sphereDesc = null; _btnPaste = null; _btnDelete = null; _btnStopRot = null; _txtSphereLog = null;
@@ -722,6 +870,8 @@ namespace DSPBlueprintOffset
             _ejTargetBtn = null; _ejPopRect = null; _ejPopOpen = false;            // m19068
             _btnEjRank = null; _rankEjRect = null; _rankEjBoard = null;
             _rankRunning = false; _rankScan = null; _rankPlanets = null;
+            _progHint = null; _progDetail = null; _progBtns.Clear(); _progSel = 0; _progBars = null;
+            _progGraph = null;   // mST：teardown 必须连图一起清，否则残废对象被 TickProgress 复用
             if (_pillSpr != null) { Destroy(_pillSpr); _pillSpr = null; } // m01692（审查 P2）：防每帧重建泄漏
             _lastUi = -10f;
         }
@@ -754,19 +904,20 @@ namespace DSPBlueprintOffset
 
             if (!InGame())
             {
-                for (int i = 0; i < 4; i++) UguiKit.SetOn(_tabPanes[i], false);
+                for (int i = 0; i < 5; i++) UguiKit.SetOn(_tabPanes[i], false);
                 return;
             }
 
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 5; i++)
             {
                 UguiKit.SetOn(_tabPanes[i], _tab == i);
                 UguiKit.SetPillColor(_subBtns[i], _tab == i ? TabColors[i] : Neutral);
             }
 
-            // m01692（审查 P0）：分发索引必须与 pane 构建索引一致（云=0 球=1 射线=2 弹射=3）
+            // m01692（审查 P0）：分发索引必须与 pane 构建索引一致（云=0 球=1 射线=2 弹射=3 进度=4）
             if (_tab == 2) TickGamma();
             else if (_tab == 3) TickEjector();
+            else if (_tab == 4) TickProgress();
             else if (_tab == 0) TickCloud();
             else TickSphere();
         }
@@ -1162,6 +1313,642 @@ namespace DSPBlueprintOffset
                 "── 星系评分：轨道弹射器（全纬度带均分÷带数，从高到低） ──",
                 "── Galaxy rank: orbit ejector (avg over latitude bands ÷ band count, high → low) ──"));
             _rankEjBoard.Tick(Time.deltaTime);   // m19148：排行榜条形生长动画
+        }
+
+        // ---------- 子页签 4：戴森球建设进度（用户：筛选有戴森球的星系，结构点数/细胞点数/总体三种进度条，风格统一弹射器页） ----------
+
+        /// <summary>有戴森球（非空）的星系列表；UGUI 每次进度页刷新与 IMGUI 重绘共用。空存档返回空表。</summary>
+        public struct ProgSys
+        {
+            public int StarIndex;
+            public string Name;
+        }
+
+        public List<ProgSys> ProgressSystems()
+        {
+            List<ProgSys> list = new List<ProgSys>();
+            GameData data = GameMain.data;
+            if (data == null || data.galaxy == null || data.dysonSpheres == null) return list;
+            for (int i = 0; i < data.galaxy.starCount && i < data.dysonSpheres.Length; i++)
+            {
+                DysonSphere ds = data.dysonSpheres[i];
+                if (ds != null && !ds.isEmpty)
+                {   // m10504：星名取星系表本体——存档里 dysonSphere.starData 可能是空名桩
+                    // （displayName 兜底成"戴森球"），galaxy.stars[i] 才是真实恒星。
+                    StarData star = (data.galaxy.stars != null && i < data.galaxy.stars.Length)
+                        ? data.galaxy.stars[i] : ds.starData;
+                    if (star != null) list.Add(new ProgSys { StarIndex = i, Name = star.displayName });
+                }
+            }
+            return list;
+        }
+
+        /// <summary>UI 仿真诊断：把星系恒星表与戴森球表的对应关系写进游戏日志（invoke 通道调用）。</summary>
+        public static string DebugGalaxyDump()
+        {
+            var sb = new System.Text.StringBuilder();
+            GameData data = GameMain.data;
+            if (data?.galaxy?.stars == null) return "no galaxy";
+            for (int i = 0; i < data.galaxy.starCount; i++)
+            {
+                StarData st2 = data.galaxy.stars[i];
+                DysonSphere ds2 = data.dysonSpheres != null && i < data.dysonSpheres.Length ? data.dysonSpheres[i] : null;
+                sb.Append(i).Append(" id=").Append(st2.id).Append(" name=").Append(st2.name)
+                  .Append(" disp=").Append(st2.displayName)
+                  .Append(" ds=").Append(ds2 != null ? (!ds2.isEmpty ? "yes" : "empty") : "null").Append('\n');
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>结构/细胞/总体三百分比（总体 = 已建成点数合计 ÷ 规划点数合计；分母为 0 视作 0%）。</summary>
+        public static void SpherePcts(DysonSphere s, out float overall, out float st, out float ce)
+        {
+            long stT = s.totalStructurePoint, stC = s.totalConstructedStructurePoint;
+            long ceT = s.totalCellPoint, ceC = s.totalConstructedCellPoint;
+            st = stT > 0 ? Mathf.Clamp01(stC / (float)stT) : 0f;
+            ce = ceT > 0 ? Mathf.Clamp01(ceC / (float)ceT) : 0f;
+            long tot = stT + ceT;
+            overall = tot > 0 ? Mathf.Clamp01((stC + ceC) / (float)tot) : 0f;
+        }
+
+        private static string Num(long v)
+        {
+            return v.ToString("#,0", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>选中星系的明细串（条形下方一行：原始点数对照）。</summary>
+        public string ProgressDetailText()
+        {
+            DysonSphere s = ProgressSelectedSphere();
+            if (s == null) return "";
+            return L10n.T("结构点数 ", "Structure pts ") + Num(s.totalConstructedStructurePoint) + " / " + Num(s.totalStructurePoint)
+                + L10n.T(" · 细胞点数 ", " · Cell pts ") + Num(s.totalConstructedCellPoint) + " / " + Num(s.totalCellPoint);
+        }
+
+        public DysonSphere ProgressSelectedSphere()
+        {
+            List<ProgSys> sys = ProgressSystems();
+            if (sys == null || sys.Count == 0) return null;
+            return GameMain.data.dysonSpheres[sys[Mathf.Clamp(_progSel, 0, sys.Count - 1)].StarIndex];
+        }
+
+        private float BuildProgressPane(RectTransform pane, Sprite pillSpr, Font font)
+        {
+            float y = 0f;
+            _progHint = NewLabel(pane, "progHint", 8f, y, 464f, 18f, 12, TextSub, font); y += 22f;
+            // 星系选择胶囊：容量 15（5 列×3 行，88×22，与层级格同款），无球星系对应胶囊隐藏
+            RectTransform grid = UguiKit.NewRect(pane, "progGrid", 8f, y, 464f, 80f);
+            for (int i = 0; i < 15; i++)
+            {
+                int idx = i;
+                Button b = UguiKit.NewPill(grid, "pSys" + i, (i % 5) * 92f, (i / 5) * 26f, 88f, 22f, "", 11, pillSpr,
+                    Neutral, font, () => { _progSel = idx; ForceUi(); });
+                UguiKit.SetOn(b.gameObject, false);
+                _progBtns.Add(b);
+            }
+            y += 84f;
+            _progBars = ProgressBars.Build(pane, font, 106f, 146f);
+            _progDetail = NewLabel(pane, "progDetail", 20f, 172f, 464f, 18f, 12, TextSub, font);
+            // 成就版式（用户 mockup：里程碑墙 + 本次纪录 + 速率徽章，替代旧信息块）
+            BuildAchievements(pane, pillSpr, font);
+            // 底部单条曲线：全星系总发电 · 最近 60s（用户 mockup：三条小图版式废弃）
+            _progGraph = ProgGraph.Build(pane, 448f, font, single: true);
+            return 516f;
+        }
+
+        private void TickProgress()
+        {
+            try
+            {
+                float now = Time.realtimeSinceStartup;
+                bool refresh = now - _lastProg > 1.0f;   // 数据变化慢：重算 1s 一次，条形动画每帧推进
+                _progBars.Tick(Time.deltaTime);
+                if (!refresh) return;
+                _lastProg = now;
+
+            List<ProgSys> sys = ProgressSystems();
+            bool has = sys != null && sys.Count > 0;
+            UguiKit.SetOn(_progBars.Root, has);
+            UguiKit.SetOn(_progDetail.gameObject, has);
+            if (_achRoot != null) UguiKit.SetOn(_achRoot.gameObject, has);
+            if (_progGraph != null) { _progGraph.SetOn(has); if (!has) _progGraph.Reset(); }
+            if (!has)
+            {
+                // m11909：一次性诊断——用户报"进度页空白不显示"，需确认 dysonSpheres 惰性实例化问题
+                if (Time.realtimeSinceStartup - _stDumpT > 30f)
+                {
+                    _stDumpT = Time.realtimeSinceStartup;
+                    int nonNull = 0;
+                    if (GameMain.data?.dysonSpheres != null)
+                        for (int i = 0; i < GameMain.data.dysonSpheres.Length; i++)
+                            if (GameMain.data.dysonSpheres[i] != null) nonNull++;
+                    Debug.Log("[ST] 进度页无球：galaxy.starCount=" + (GameMain.data?.galaxy?.starCount ?? -1)
+                        + " dysonSpheres.len=" + (GameMain.data?.dysonSpheres?.Length ?? -1) + " 非null=" + nonNull
+                        + "\n" + DebugGalaxyDump());
+                }
+                UguiKit.SetText(_progHint, L10n.T(
+                    "当前存档还没有任何戴森球——造出第一个节点后再来这里看建设进度。",
+                    "No dyson sphere in this save yet — come back once the first node exists."));
+                for (int i = 0; i < _progBtns.Count; i++) UguiKit.SetOn(_progBtns[i].gameObject, false);
+                return;
+            }
+            UguiKit.SetText(_progHint, L10n.T("已筛选出 ", "Found ") + sys.Count + L10n.T(" 个有戴森球的星系（点选切换）：", " star system(s) with a sphere (click to switch):"));
+            if (_progSel >= sys.Count) _progSel = sys.Count - 1;
+            for (int i = 0; i < _progBtns.Count; i++)
+            {
+                bool on = i < sys.Count;
+                UguiKit.SetOn(_progBtns[i].gameObject, on);
+                if (on)
+                {
+                    Text lb = UguiKit.PillLabel(_progBtns[i]);
+                    UguiKit.SetText(lb, sys[i].Name);
+                    UguiKit.SetPillColor(_progBtns[i], i == _progSel ? TabColors[4] : Neutral);
+                }
+            }
+            DysonSphere s = GameMain.data.dysonSpheres[sys[_progSel].StarIndex];
+            SpherePcts(s, out float overall, out float st, out float ce);
+            _progBars.Set(overall, st, ce);
+            UguiKit.SetText(_progDetail, ProgressDetailText());
+            // 全星系总发电（所有星系戴森球+戴森云；内部值 ×60 = 瓦特，与统计页口径一致）
+            long allGen = 0;
+            for (int i = 0; i < GameMain.data.dysonSpheres.Length; i++)
+            {
+                DysonSphere d = GameMain.data.dysonSpheres[i];
+                if (d != null && !d.isEmpty) allGen += d.energyGenCurrentTick;
+            }
+            if (_progGraph != null)
+            {
+                _progGraph.SetOn(true);
+                _progGraph.Push(0f, 0f, allGen * 60f);   // single 模式只画全星系总一条线
+            }
+                UpdateAchievements(s, allGen);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[ST] TickProgress 异常：" + ex);
+            }
+        }
+
+        private static readonly Color TitleGold = new Color(1f, 0.82f, 0.54f);
+        private static readonly Color MsDoneBg = new Color(0.18f, 0.32f, 0.18f, 0.97f);   // 里程碑=已达成 绿底
+        private static readonly Color MsNearBg = new Color(0.36f, 0.28f, 0.13f, 0.97f);   // 接近达成 黄底
+        private static readonly Color MsDoneTx = new Color(0.72f, 0.92f, 0.66f);
+        private static readonly Color MsNearTx = new Color(1f, 0.82f, 0.54f);
+        private static readonly Color RecRed = new Color(0.92f, 0.40f, 0.32f);            // 发电下跌红
+
+        /// <summary>
+        /// 成就区（用户 mockup 版式）：里程碑墙 4×2（绿=已达成/黄=接近带进度条/灰=远期，
+        /// 新达成闪亮 3s）→ 本次纪录 3 卡（峰值/最快增速/累计发电，会话内统计）→ 速率徽章。
+        /// </summary>
+        private void BuildAchievements(RectTransform pane, Sprite pillSpr, Font font)
+        {
+            _achRoot = UguiKit.NewRect(pane, "pAch", 8f, 196f, 464f, 246f);
+            BuildSectionTitle(_achRoot, 0f, font, "里程碑", "Milestones");
+            string[] zh = { "首帆入轨", "首个节点", "帆 1万", "发电 10 GW", "云 5万", "帆 10万", "发电 300 GW", "完整壳层" };
+            string[] en = { "First sail", "First node", "10k sails", "10 GW gen", "50k sails", "100k sails", "300 GW gen", "Full shell" };
+            for (int i = 0; i < 8; i++)
+            {
+                RectTransform tile = UguiKit.NewRect(_achRoot, "pMs" + i, (i % 4) * 114f, 18f + (i / 4) * 70f, 110f, 64f);
+                Image bg = tile.gameObject.AddComponent<Image>();
+                bg.sprite = pillSpr;
+                bg.type = Image.Type.Sliced;
+                bg.color = Neutral;
+                bg.raycastTarget = false;
+                _msBg[i] = bg;
+                _msName[i] = UguiKit.NewText(tile, "pMsN" + i, 2f, 40f, 106f, 18f, 12, TextMain, TextAnchor.MiddleCenter, true, font);
+                _msProg[i] = UguiKit.NewText(tile, "pMsP" + i, 2f, 26f, 106f, 14f, 10, TextSub, TextAnchor.MiddleCenter, false, font);
+                UguiKit.NewImage(tile, "pMsBB" + i, 4f, 10f, 102f, 4f, null, BarBg);
+                _msFill[i] = UguiKit.NewImage(tile, "pMsBF" + i, 4f, 10f, 102f, 4f, null, Accent);
+                UguiKit.SetText(_msName[i], L10n.T(zh[i], en[i]));
+            }
+            BuildSectionTitle(_achRoot, 156f, font, "本次纪录", "Session records");
+            string[] ks = { "历史峰值发电", "最快增长", "累计发电" };
+            string[] ksEn = { "Peak generation", "Fastest growth", "Energy generated" };
+            for (int c = 0; c < 3; c++)
+            {
+                RectTransform card = UguiKit.NewRect(_achRoot, "pRec" + c, c * 157f, 174f, 150f, 48f);
+                Image bgc = card.gameObject.AddComponent<Image>();
+                bgc.sprite = pillSpr;
+                bgc.type = Image.Type.Sliced;
+                bgc.color = new Color(0.24f, 0.28f, 0.33f, 0.95f);
+                bgc.raycastTarget = false;
+                Text k = UguiKit.NewText(card, "pRecK" + c, 8f, 34f, 134f, 12f, 10, TextSub, TextAnchor.MiddleLeft, false, font);
+                UguiKit.SetText(k, L10n.T(ks[c], ksEn[c]));
+                _recV[c] = UguiKit.NewText(card, "pRecV" + c, 8f, 18f, 134f, 17f, 14, TitleGold, TextAnchor.MiddleLeft, true, font);
+                _recS[c] = UguiKit.NewText(card, "pRecS" + c, 8f, 4f, 134f, 12f, 10, TextSub, TextAnchor.MiddleLeft, false, font);
+            }
+            _progRate = UguiKit.NewText(_achRoot, "pRate", 0f, 228f, 464f, 16f, 12, SailGreen, TextAnchor.MiddleLeft, true, font);
+            UguiKit.SetText(_progRate, "");
+        }
+
+        private void BuildSectionTitle(RectTransform parent, float y, Font font, string zh, string en)
+        {
+            UguiKit.NewImage(parent, "pSt" + y, 0f, y + 2f, 3f, 13f, null, Accent);
+            Text t = UguiKit.NewText(parent, "pStT" + y, 9f, y, 220f, 16f, 12, TitleGold, TextAnchor.MiddleLeft, true, font);
+            t.text = L10n.T(zh, en);
+        }
+
+        /// <summary>成就区每秒刷新：纪录 3 卡、速率徽章（▲绿/▼红）、8 格里程碑状态与闪亮。</summary>
+        private void UpdateAchievements(DysonSphere s, long allGen)
+        {
+            float now = Time.realtimeSinceStartup;
+            int sails = s.swarm != null ? s.swarm.sailCount : 0;
+            long stT = s.totalStructurePoint, stC = s.totalConstructedStructurePoint;
+            double allW = allGen * 60.0;   // 每 tick 能量 ×60 = 瓦特
+
+            // —— 本次纪录（会话内统计）——
+            double dt = now - _lastAllT;
+            if (_lastValid && dt >= 0.2 && dt <= 10.0)
+            {
+                _instRate = (allW - _lastAllW) / dt * 60.0;          // W/min
+                if (_nRate >= 4 && _instRate > _recRate) _recRate = _instRate;
+                _cumJ += allW * dt;                                   // W·s = J
+            }
+            _nRate++;
+            _lastAllW = allW;
+            _lastAllT = now;
+            _lastValid = true;
+            if (allW > _recPeak) { _recPeak = allW; _recPeakAt = System.DateTime.Now.ToString("HH:mm"); }
+            if (_recV[0] != null) UguiKit.SetText(_recV[0], PowWStr(_recPeak));
+            if (_recV[1] != null) UguiKit.SetText(_recV[1], "+ " + RateValStr(_recRate) + L10n.T("/分", "/min"));
+            if (_recV[2] != null) UguiKit.SetText(_recV[2], EnergyStr(_cumJ));
+            if (_recS[0] != null) UguiKit.SetText(_recS[0], _recPeakAt);
+            if (_recS[1] != null) UguiKit.SetText(_recS[1], L10n.T("太阳帆期间", "during sail phase"));
+            if (_recS[2] != null) UguiKit.SetText(_recS[2], L10n.T("本次会话", "this session"));
+
+            // —— 速率徽章：当前 1 分钟趋势 ——
+            if (_progRate != null)
+            {
+                if (_nRate < 4) UguiKit.SetText(_progRate, "");
+                else
+                {
+                    bool up = _instRate >= 0;
+                    UguiKit.SetColor(_progRate, up ? SailGreen : RecRed);
+                    UguiKit.SetText(_progRate, (up ? "▲ +" : "▼ -") + RateValStr(Math.Abs(_instRate)) + L10n.T("/分钟", "/min"));
+                }
+            }
+
+            // —— 里程碑 8 格 ——
+            float stPct = stT > 0 ? stC / (float)stT : 0f;
+            bool[] done =
+            {
+                sails >= 1, stC >= 1, sails >= 10000, allW >= 1e10,
+                sails >= 50000, sails >= 100000, allW >= 3e11, stT > 0 && stC >= stT,
+            };
+            double[] cur = { sails, stC, sails, allW, sails, sails, allW, stPct };
+            double[] thr = { 1, 1, 10000, 1e10, 50000, 100000, 3e11, 1 };
+            for (int i = 0; i < 8; i++)
+            {
+                if (done[i] && !_msWas[i]) { _flashIdx = i; _flashUntil = now + 3f; }   // 新达成→闪亮 3s
+                _msWas[i] = done[i];
+                float frac = Mathf.Clamp01((float)(cur[i] / thr[i]));
+                Color bg = done[i] ? MsDoneBg : (frac >= 0.25f ? MsNearBg : Neutral);
+                if (i == _flashIdx && now < _flashUntil) bg = Color.Lerp(bg, new Color(1f, 1f, 1f, 0.97f), 0.35f);
+                Color tx = done[i] ? MsDoneTx : (frac >= 0.25f ? MsNearTx : TextSub);
+                if (_msBg[i] != null && _msBg[i].color != bg) _msBg[i].color = bg;
+                if (_msName[i] != null) UguiKit.SetColor(_msName[i], tx);
+                if (_msProg[i] != null)
+                {
+                    UguiKit.SetColor(_msProg[i], tx);
+                    UguiKit.SetText(_msProg[i], done[i] ? L10n.T("已达成", "Done")
+                        : i == 7 ? Num(stPct * 100f) + "%"
+                        : (i == 3 || i == 6) ? PairStr(cur[i], thr[i])
+                        : FmtCnt(cur[i]) + " / " + FmtCnt(thr[i]));
+                }
+                if (_msFill[i] != null) _msFill[i].rectTransform.sizeDelta = new Vector2(Mathf.Max(2f, 102f * frac), 4f);
+            }
+        }
+
+        /// <summary>纯瓦特格式化（不再 ×60）：W/kW/MW/GW 千进制。</summary>
+        private static string PowWStr(double w)
+        {
+            double a = Math.Abs(w);
+            string sg = w < 0 ? "-" : "";
+            if (a >= 1e9) return sg + Num(a / 1e9) + " GW";
+            if (a >= 1e6) return sg + Num(a / 1e6) + " MW";
+            if (a >= 1e3) return sg + Num(a / 1e3) + " kW";
+            return sg + Num(a) + " W";
+        }
+
+        /// <summary>增速数值（W/min 的数值+单位，不带“/分”后缀，调用方按语言补）。</summary>
+        private static string RateValStr(double wPerMin)
+        {
+            return PowWStr(Math.Abs(wPerMin));
+        }
+
+        /// <summary>能量格式化（J → kJ/MJ/GJ/TJ）。</summary>
+        private static string EnergyStr(double j)
+        {
+            double a = Math.Abs(j);
+            if (a >= 1e12) return Num(a / 1e12) + " TJ";
+            if (a >= 1e9) return Num(a / 1e9) + " GJ";
+            if (a >= 1e6) return Num(a / 1e6) + " MJ";
+            return Num(a / 1e3) + " kJ";
+        }
+
+        /// <summary>同单位比值串（如 “223 / 300 GW”）。</summary>
+        private static string PairStr(double cur, double thr)
+        {
+            string u = thr >= 1e9 ? " GW" : thr >= 1e6 ? " MW" : thr >= 1e3 ? " kW" : " W";
+            double d = thr >= 1e9 ? 1e9 : thr >= 1e6 ? 1e6 : thr >= 1e3 ? 1e3 : 1;
+            return Num(cur / d) + " / " + Num(thr / d) + u;
+        }
+
+        private static string Num(double v)
+        {
+            return v.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        private static string FmtCnt(double v)
+        {
+            return v >= 1e8 ? Num(v / 1e8) + L10n.T("亿", "00M") : v.ToString("#,0", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 发电三个独立小曲线图（用户：竖排、各自独立纵轴、从下往上爬的滚动曲线）——
+        /// 最近 60s 窗口、1s 一采样；纵轴按窗口 [min,max] 归一（外扩 8% 余量），
+        /// 线宽 2.6、最新点带亮点，波动铺满全图高，肉眼可见爬坡。
+        /// </summary>
+        private class ProgGraph
+        {
+            public const int MaxPts = 61;              // 60s 窗口 + 当前点
+            private const int SeriesN = 3;             // 0=壳层 1=云 2=全星系总
+            private const float PW = 464f;             // 单图宽（竖排全宽）
+            private const float PH = 40f;              // 单图高
+            private const float Step = 60f;            // 行距（标题行 18 + 图 40 + 间隔）
+            private static readonly Color[] LineCols =
+            {
+                new Color(0.85f, 0.45f, 0.10f, 0.97f), // Accent 橙=壳层
+                new Color(0.45f, 0.92f, 0.50f, 0.97f), // SailGreen 绿=云
+                new Color(0.16f, 0.42f, 0.78f, 0.97f), // 蓝=全星系总
+            };
+            public RectTransform Root;                 // 三个小图的共同容器（整体显隐）
+            private readonly float[][] _hist = new float[SeriesN][];
+            private readonly Image[][] _segs = new Image[SeriesN][];
+            private readonly Image[] _dot = new Image[SeriesN];
+            private readonly Text[] _cur = new Text[SeriesN];
+            private Text _delta;                       // single 模式：每分钟发电增长大数字（替代曲线，用户 m11809）
+            private int _n;                            // 有效采样数
+            private int _sn;                           // 显示条数（single 模式=1）
+            private int[] _map;                        // 显示序→数据序映射（single={2}）
+
+            public static ProgGraph Build(Transform parent, float y, Font font, bool single = false)
+            {
+                ProgGraph pg = new ProgGraph();
+                pg._map = single ? new[] { 2 } : new[] { 0, 1, 2 };
+                pg._sn = pg._map.Length;
+                pg.Root = UguiKit.NewRect(parent, "pGraph", 12f, y, 464f, pg._sn * Step);
+                string[] names = { L10n.T("壳层发电", "Shell gen"), L10n.T("云发电", "Swarm gen"), L10n.T("全星系总", "All systems") };
+                for (int s = 0; s < pg._sn; s++)
+                {
+                    int ix = pg._map[s];
+                    float yBase = s * Step;
+                    Text title = UguiKit.NewText(pg.Root, "pGt" + s, 0f, yBase, 100f, 16f, 11, TextSub, TextAnchor.MiddleLeft, false, font);
+                    title.text = single ? L10n.T("全星系总发电 · 每分钟增长", "All systems gen · growth/min") : names[ix];
+                    pg._cur[s] = UguiKit.NewText(pg.Root, "pGc" + s, 100f, yBase, PW - 100f, 16f, 11, TextSub, TextAnchor.MiddleRight, false, font);
+                    UguiKit.NewImage(pg.Root, "pGBg" + s, 0f, yBase + 18f, PW, PH, null, BarBg);   // 底板
+                    pg._hist[ix] = new float[MaxPts];   // mST：按数据序（ix）分配，Push 以 _map[s] 访问——此前按显示序分配导致 single 模式 hist[2] null 崩溃
+                    if (single)
+                    {
+                        // 用户 m11809：曲线去掉，换成每分钟发电量增长数量（大号居中）
+                        pg._delta = UguiKit.NewText(pg.Root, "pGDelta" + s, 8f, yBase + 22f, PW - 16f, PH - 6f, 22, LineCols[ix], TextAnchor.MiddleCenter, true, font);
+                        continue;
+                    }
+                    pg._segs[s] = new Image[MaxPts - 1];
+                    for (int i = 0; i < MaxPts - 1; i++)
+                    {
+                        // 线段：pivot 中点、锚点容器左上，运行时摆位旋转
+                        GameObject go = new GameObject("pGS" + s + "_" + i, typeof(RectTransform));
+                        RectTransform rt = (RectTransform)go.transform;
+                        rt.SetParent(pg.Root, false);
+                        rt.anchorMin = rt.anchorMax = new Vector2(0f, 1f);
+                        rt.pivot = new Vector2(0.5f, 0.5f);
+                        rt.sizeDelta = new Vector2(1f, 2.6f);
+                        Image img = go.AddComponent<Image>();
+                        img.color = LineCols[ix];
+                        img.raycastTarget = false;
+                        pg._segs[s][i] = img;
+                    }
+                    Image dot = UguiKit.NewImage(pg.Root, "pGD" + s, 0f, 0f, 4.5f, 4.5f, null, LineCols[ix]);   // 最新点亮点
+                    pg._dot[s] = dot;
+                }
+                pg.SetOn(false);
+                return pg;
+            }
+
+            /// <summary>推入一个采样点（瓦特）并重绘。</summary>
+            public void Push(float shell, float swarm, float all)
+            {
+                // mST：精确 null 定位（line 684 之外 Teardown 未清 _progGraph 可能留下残废对象）
+                if (_map == null || _hist == null) throw new Exception("ProgGraph 未构建：map/hist null");
+                for (int s = 0; s < _sn; s++)
+                    if (_map[s] < 0 || _map[s] >= SeriesN || _hist[_map[s]] == null) throw new Exception("ProgGraph hist[" + (s < _sn ? s : -1) + "] null");
+                float[] v = { shell, swarm, all };
+                if (_n >= MaxPts)
+                {
+                    for (int s = 0; s < _sn; s++) System.Array.Copy(_hist[_map[s]], 1, _hist[_map[s]], 0, MaxPts - 1);
+                    _n = MaxPts - 1;
+                }
+                for (int s = 0; s < _sn; s++) _hist[_map[s]][_n] = v[_map[s]];
+                for (int s = 0; s < _sn; s++)
+                    if (_segs[s] == null) continue;   // delta 模式（single）：无折线段
+                    else if (_dot[s] == null) throw new Exception("ProgGraph dot[" + s + "] null");
+                _n++;
+                Refresh(v);
+            }
+
+            public void Reset() { _n = 0; Refresh(new float[SeriesN]); }
+
+            private void Refresh(float[] cur)
+            {
+                for (int s = 0; s < _sn; s++)
+                {
+                    int ix = _map[s];
+                    float minV = float.MaxValue, maxV = 0f;
+                    for (int i = 0; i < _n; i++)
+                    {
+                        minV = Mathf.Min(minV, _hist[ix][i]);
+                        maxV = Mathf.Max(maxV, _hist[ix][i]);
+                    }
+                    if (_n == 0) { minV = 0f; maxV = 1f; }
+                    // 纵轴 = 窗口 [min,max] 外扩 8%：波动铺满全图高，肉眼可见爬坡
+                    float pad = Mathf.Max((maxV - minV) * 0.08f, maxV * 0.001f + 1f);
+                    float lo = minV - pad, hi = maxV + pad;
+                    float yTop = s * Step + 18f;
+                    Func<float, float> mapY = v => yTop + PH - 2.6f - Mathf.Clamp01((v - lo) / (hi - lo)) * (PH - 5.2f);
+                    if (_segs[s] == null)
+                    {
+                        // delta 模式（single）：60s 窗口首尾差 → 每分钟增长（瓦特/分钟）
+                        if (_delta != null)
+                        {
+                            double dmin = 0d;
+                            if (_n >= 2)
+                            {
+                                float span = _hist[ix][_n - 1] - _hist[ix][0];   // 窗口跨度≈60s
+                                dmin = span * 60.0 / Mathf.Max(1, _n - 1);       // 瓦特每分钟
+                            }
+                            string sign = dmin >= 0 ? "▲ +" : "▼ -";
+                            UguiKit.SetText(_delta, sign + PowStr((long)(Math.Abs(dmin) / 60.0)) + L10n.T("/分钟", "/min"));   // PowStr 入参是内部每 tick 值
+                            _delta.color = dmin >= 0 ? new Color(0.45f, 0.92f, 0.50f) : RecRed;
+                        }
+                    }
+                    else
+                    {
+                        bool show = _n >= 2;
+                    for (int i = 0; i < MaxPts - 1; i++)
+                    {
+                        Image seg = _segs[s][i];
+                        if (seg == null) continue;   // mST：已销毁跳过（Unity fake-null）
+                        bool on = show && i < _n - 1;
+                        if (seg.gameObject.activeSelf != on) seg.gameObject.SetActive(on);
+                        if (!on) continue;
+                        float x0 = i / (float)(MaxPts - 1) * PW;
+                        float x1 = (i + 1) / (float)(MaxPts - 1) * PW;
+                        float y0 = mapY(_hist[ix][i]);
+                        float y1 = mapY(_hist[ix][i + 1]);
+                        RectTransform rt = seg.rectTransform;
+                        rt.anchoredPosition = new Vector2((x0 + x1) * 0.5f, -((y0 + y1) * 0.5f));
+                        rt.sizeDelta = new Vector2(Mathf.Max(1.5f, Vector2.Distance(new Vector2(x0, y0), new Vector2(x1, y1))), 2.6f);
+                        float ang = Mathf.Atan2(-(y1 - y0), x1 - x0) * Mathf.Rad2Deg;
+                        rt.localRotation = Quaternion.Euler(0f, 0f, ang);
+                    }
+                    Image d = _dot[s];
+                    bool don = _n >= 1;
+                    if (d.gameObject.activeSelf != don) d.gameObject.SetActive(don);
+                    if (don)
+                    {
+                        float dx = (_n - 1) / (float)(MaxPts - 1) * PW;
+                        float dy = mapY(_hist[ix][_n - 1]);
+                        RectTransform rt = d.rectTransform;
+                        rt.anchoredPosition = new Vector2(dx - 2.25f, -(dy + 2.25f));
+                    }
+                    }
+                    if (_cur[s] != null) UguiKit.SetText(_cur[s], PowStr((long)(cur[ix] / 60.0)));   // m11944：hist 存瓦特，PowStr 入参要回除 60——原来虚高 60 倍
+                }
+            }
+
+            public void SetOn(bool on)
+            {
+                if (Root != null) UguiKit.SetOn(Root.gameObject, on);
+            }
+        }
+
+        /// <summary>发电量格式化：内部值为每 tick（1/60s）能量，×60 得瓦特，再千进制 W/kW/MW/GW/TW。</summary>
+        private static string PowStr(long v)
+        {
+            double a = Math.Abs((double)v) * 60.0;   // 60 tick/s
+            string sg = v < 0 ? "-" : "";
+            if (a >= 1e12) return sg + (a / 1e12).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " TW";
+            if (a >= 1e9) return sg + (a / 1e9).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " GW";
+            if (a >= 1e6) return sg + (a / 1e6).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " MW";
+            if (a >= 1e3) return sg + (a / 1e3).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " kW";
+            return sg + a.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " W";
+        }
+
+        /// <summary>字节量格式化（1024 进制 B/KB/MB/GB）。</summary>
+        private static string ByteStr(long b)
+        {
+            double a = System.Math.Abs((double)b);
+            if (a >= 1073741824) return (a / 1073741824).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " GB";
+            if (a >= 1048576) return (a / 1048576).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " MB";
+            if (a >= 1024) return (a / 1024).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " KB";
+            return a.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " B";
+        }
+
+        /// <summary>
+        /// 建设进度三行条（总体/结构点数/细胞点数）——样式照弹射器页纬度带柱状图（用户：
+        /// BarBg 底 + Accent 橙条 + 百分比文字，同款 0.55s 生长动画，单时钟无错峰）。
+        /// </summary>
+        private class ProgressBars
+        {
+            private const int Rows = 3;
+            public RectTransform Root;
+            private readonly Text[] _labels = new Text[Rows];
+            private readonly Image[] _fills = new Image[Rows];
+            private readonly Text[] _pcts = new Text[Rows];
+
+            // —— 动画状态（与 LatBands 同配方：入场生长 + 目标变化平滑过渡）——
+            private readonly float[] _targetW = new float[Rows];
+            private readonly float[] _targetV = new float[Rows];
+            private readonly float[] _fromW = new float[Rows];
+            private readonly float[] _fromV = new float[Rows];
+            private readonly float[] _shownW = new float[Rows];
+            private readonly float[] _shownV = new float[Rows];
+            private float _animT;
+            private bool _animActive;
+            private bool _everShown;
+            private const float GrowTime = 0.55f;
+
+            public static ProgressBars Build(RectTransform parent, Font font, float y0, float y2)
+            {
+                ProgressBars pb = new ProgressBars();
+                pb.Root = UguiKit.NewRect(parent, "pBarsRoot", 0f, 0f, parent.rect.width, 120f);   // m11909：独立根——原来误指 pane，"无球隐藏"会把整页藏掉
+                parent = pb.Root;
+                string[] names =
+                {
+                    L10n.T("总体", "Overall"),
+                    L10n.T("结构点数", "Structure"),
+                    L10n.T("细胞点数", "Cell"),
+                };
+                for (int r = 0; r < Rows; r++)
+                {
+                    // 前两行（总体/结构点数）从 y0 排；第三行（细胞点数）用 y2——给中间插入的发电信息块让位
+                    float y = r < 2 ? y0 + r * 20f : y2;
+                    pb._labels[r] = UguiKit.NewText(parent, "pLbl" + r, 12f, y, 78f, 16f, 11, TextMain, TextAnchor.MiddleLeft, false, font);
+                    pb._labels[r].text = names[r];
+                    Image bg = UguiKit.NewImage(parent, "pBg" + r, 94f, y + 1f, 286f, 13f, null, BarBg);
+                    bg.raycastTarget = false;
+                    pb._fills[r] = UguiKit.NewImage(parent, "pFl" + r, 94f, y + 1f, 10f, 13f, null, Accent);
+                    pb._fills[r].raycastTarget = false;
+                    pb._pcts[r] = UguiKit.NewText(parent, "pPc" + r, 384f, y, 92f, 16f, 11, TextSub, TextAnchor.MiddleLeft, false, font);
+                }
+                return pb;
+            }
+
+            /// <summary>记录目标值（幂等），同 LatBands.Set：首显从 0 生长，变化时平滑过渡。</summary>
+            public void Set(float overall, float st, float ce)
+            {
+                bool changed = false;
+                float[] vals = { overall, st, ce };
+                for (int r = 0; r < Rows; r++)
+                {
+                    float w = 10f + 276f * Mathf.Clamp01(vals[r]);
+                    if (Mathf.Abs(w - _targetW[r]) > 0.5f) changed = true;
+                    _targetW[r] = w;
+                    _targetV[r] = Mathf.Clamp01(vals[r]);
+                }
+                if (!_animActive && changed)
+                {
+                    bool fresh = !_everShown;
+                    for (int r = 0; r < Rows; r++)
+                    {
+                        _fromW[r] = fresh ? 0f : _shownW[r];
+                        _fromV[r] = fresh ? 0f : _shownV[r];
+                    }
+                    _animT = 0f;
+                    _animActive = true;
+                    _everShown = true;
+                }
+            }
+
+            public void Tick(float dt)
+            {
+                if (!_animActive) return;
+                _animT += dt;
+                bool done = true;
+                for (int r = 0; r < Rows; r++)
+                {
+                    float t = Mathf.Clamp01(_animT / GrowTime);
+                    if (t < 1f) done = false;
+                    float e = 1f - (1f - t) * (1f - t) * (1f - t);   // cubic ease-out
+                    _shownW[r] = t >= 1f ? _targetW[r] : Mathf.Lerp(_fromW[r], _targetW[r], e);
+                    _shownV[r] = t >= 1f ? _targetV[r] : Mathf.Lerp(_fromV[r], _targetV[r], e);
+                    Vector2 sd = _fills[r].rectTransform.sizeDelta;
+                    if (Mathf.Abs(sd.x - _shownW[r]) > 0.3f) _fills[r].rectTransform.sizeDelta = new Vector2(_shownW[r], 13f);
+                    UguiKit.SetText(_pcts[r], Pct(_shownV[r]));
+                }
+                if (done) _animActive = false;
+            }
         }
 
         // ---------- 纬度带横向柱状图（用户 m01099：15° 一带，+90°→−90°，条长=带均分；464 宽规格） ----------

@@ -1300,6 +1300,22 @@ namespace DSPBlueprintOffset
             GUI.backgroundColor = bc;
         }
 
+        /// <summary>建设进度单行条（IMGUI 兜底版）：标签 + 底条 + 橙色填充 + 百分比，配色与 UGUI 版一致。</summary>
+        private static void DrawProgressImGUI(string label, float pct)
+        {
+            Color bc = GUI.backgroundColor;
+            GUILayout.BeginHorizontal(Array.Empty<GUILayoutOption>());
+            GUILayout.Label(label, GUI.skin.label, GUILayout.Width(80f));
+            GUI.backgroundColor = new Color(0.08f, 0.10f, 0.13f, 0.8f);
+            Rect bar = GUILayoutUtility.GetRect(220f, 14f, GUILayout.Width(220f));
+            GUI.Box(bar, GUIContent.none);
+            GUI.backgroundColor = new Color(0.85f, 0.45f, 0.10f);
+            GUI.Box(new Rect(bar.x, bar.y, 10f + 210f * Mathf.Clamp01(pct), bar.height), GUIContent.none);
+            GUILayout.Label(OrbitCalcUI.Pct(pct), GUI.skin.label, GUILayout.Width(56f));
+            GUILayout.EndHorizontal();
+            GUI.backgroundColor = bc;
+        }
+
         // ---------------- 标题栏：实测位置 + 浅色带 + 拖拽 ----------------
 
         /// <summary>标题栏顶端在窗口内容坐标系里的 y（通常为负；NaN = 尚未实测）。</summary>
@@ -2531,8 +2547,9 @@ namespace DSPBlueprintOffset
                 {
                     L10n.T("戴森云规划", "Cloud planner"), L10n.T("戴森球生成", "Sphere builder"),
                     L10n.T("射线角度计算器", "Ray calculator"), L10n.T("轨道弹射计算器", "Ejector calculator"),
+                    L10n.T("建设进度", "Build progress"),
                 };
-                oc.SubTab = GUILayout.SelectionGrid(oc.SubTab, subTabs, 4, GUI.skin.button);
+                oc.SubTab = GUILayout.SelectionGrid(oc.SubTab, subTabs, 5, GUI.skin.button);
                 switch (oc.SubTab)
                 {
                     case 0: // 戴森云规划（m17622：按钮常驻——它正是"无云→生成云"的入口）
@@ -2680,6 +2697,33 @@ namespace DSPBlueprintOffset
                         {
                             DrawLatBandsImGUI(eo, OrbitCalcUI.BandsHeaderEjector);
                             GUILayout.Label(eo.advice, GUI.skin.label, Array.Empty<GUILayoutOption>());
+                        }
+                        break;
+                    }
+                    case 4: // 戴森球建设进度（UGUI 版同款数据：总体/结构点数/细胞点数三条百分比）
+                    {
+                        List<OrbitCalcUI.ProgSys> sys = oc.ProgressSystems();
+                        if (sys == null || sys.Count == 0)
+                        {
+                            GUILayout.Label(L10n.T(
+                                "当前存档还没有任何戴森球——造出第一个节点后再来这里看建设进度。",
+                                "No dyson sphere in this save yet — come back once the first node exists."),
+                                GUI.skin.label, Array.Empty<GUILayoutOption>());
+                            break;
+                        }
+                        oc.ProgressSel = Mathf.Clamp(oc.ProgressSel, 0, sys.Count - 1);
+                        string[] sysNames = new string[sys.Count];
+                        for (int i = 0; i < sys.Count; i++) sysNames[i] = sys[i].Name;
+                        int pickedSys = GUILayout.SelectionGrid(oc.ProgressSel, sysNames, 5, GUI.skin.button);
+                        if (pickedSys != oc.ProgressSel) oc.ProgressSel = pickedSys;
+                        DysonSphere selSphere = oc.ProgressSelectedSphere();
+                        if (selSphere != null)
+                        {
+                            OrbitCalcUI.SpherePcts(selSphere, out float pAll, out float pSt, out float pCe);
+                            DrawProgressImGUI(L10n.T("总体", "Overall"), pAll);
+                            DrawProgressImGUI(L10n.T("结构点数", "Structure"), pSt);
+                            DrawProgressImGUI(L10n.T("细胞点数", "Cell"), pCe);
+                            GUILayout.Label(oc.ProgressDetailText(), GUI.skin.label, Array.Empty<GUILayoutOption>());
                         }
                         break;
                     }
@@ -5078,7 +5122,8 @@ namespace DSPBlueprintOffset
         ///   ① 与“最近存活上游传送带”落到同一整数节点的重叠节 → 丢弃
         ///      （不动点迭代：6.2.0 会漏删塌缩长龙里的隔节，重压缩时整条红）；
         ///   ② 跨链同节点兜底去重（分流器/汇流点两侧的独立链）；
-        ///   ③ 跨距缩放后不再是 1~3 格直线的分拣器 → 移除；
+        ///   ③ 跨距缩放后不再是 1~3 格直线的分拣器 → 修正端点（8 向量化 + 跨距夹 1~3）；
+        ///      完全塌缩（方向不可辨）才移除；
         ///   ④ 建筑占地碰撞扫描（LDB blueprintBoxSize）：压进占地的连接件 → 移除；
         ///   ⑤ 被拉开的直线链（自身 yaw 朝向缺口）→ 按缺节数补插同朝向新节
         ///      （拐角、跨层、缺口进占地不补——宁可断流也不贴错）。
@@ -5193,9 +5238,14 @@ namespace DSPBlueprintOffset
                 }
             }
 
-            // ③ 分拣器跨距校验：必须是 1~3 格直线（轴向或 45° 对角都算直线，
-            //    L 形位移如 (2,1) 不是直线 → 移除）
+            // ③ 分拣器跨距修复：必须是 1~3 格直线（轴向或 45° 对角都算直线，
+            //    L 形位移如 (2,1) 不是直线）。缩放/旋转后跨距非法的爪子
+            //    2.24.x 起不再直接移除（实测整图线性变换后爪子整批丢失），
+            //    而是：按原 pos1→pos2 浮点方向量化到 8 向、跨距取整夹到 1~3，
+            //    修正 pos2 端点；只有完全塌缩（长度 < 0.25 格、方向不可辨）才移除。
+            //    修正后端点若没对准目标，游戏只在贴出时把该爪标红，不影响其余建筑。
             int droppedSorters = 0;
+            int repairedSorters = 0;
             for (int i = 0; i < n; i++)
             {
                 if (!isSorter[i]) continue;
@@ -5204,11 +5254,28 @@ namespace DSPBlueprintOffset
                 int dy = SnapI(b.localOffset_y2) - SnapI(b.localOffset_y);
                 int dist = Math.Abs(dx) + Math.Abs(dy);
                 bool straight = dx == 0 || dy == 0 || Math.Abs(dx) == Math.Abs(dy);
-                if (dist < 1 || dist > 3 || !straight)
+                if (dist >= 1 && dist <= 3 && straight) continue;
+
+                float fx = b.localOffset_x2 - b.localOffset_x;
+                float fy = b.localOffset_y2 - b.localOffset_y;
+                float mag = (float)Math.Sqrt((double)fx * fx + (double)fy * fy);
+                if (mag < 0.25f)
                 {
                     drop[i] = true;
                     droppedSorters++;
+                    continue;
                 }
+
+                int nd = (int)Math.Round(mag);
+                if (nd < 1) nd = 1; else if (nd > 3) nd = 3;
+                double ang = Math.Atan2(fy, fx);
+                int k = (int)Math.Round(ang / (Math.PI / 4.0));
+                int ux = (int)Math.Round(Math.Cos(k * Math.PI / 4.0));
+                int uy = (int)Math.Round(Math.Sin(k * Math.PI / 4.0));
+                // 相对 pos1 原坐标（含小数）平移，保持与 pos1 的几何一致性
+                b.localOffset_x2 = Round4(b.localOffset_x + ux * nd);
+                b.localOffset_y2 = Round4(b.localOffset_y + uy * nd);
+                repairedSorters++;
             }
 
             // ④ 占地碰撞扫描已移除（6.4.3）：
@@ -5300,11 +5367,11 @@ namespace DSPBlueprintOffset
                 inserted = fillers.Count;
             }
 
-            if (droppedBelts == 0 && droppedSorters == 0 && inserted == 0) return null;
+            if (droppedBelts == 0 && droppedSorters == 0 && repairedSorters == 0 && inserted == 0) return null;
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "连接件修复：传送带去重 {0} 节、按缺口补插 {1} 节；分拣器移除 {2} 个（跨距不再是 1~3 格直线）。",
-                droppedBelts, inserted, droppedSorters);
+                "连接件修复：传送带去重 {0} 节、按缺口补插 {1} 节；分拣器修正跨距 {2} 个、移除 {3} 个（塌缩到同一点，方向不可辨）。",
+                droppedBelts, inserted, repairedSorters, droppedSorters);
         }
 
         /// <summary>坐标取整节点（远离零取整），供连接件拓扑判定使用。</summary>

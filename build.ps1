@@ -7,7 +7,10 @@ param(
     [string]$OutDir = "",
     [string]$Root = "",
     [switch]$Deploy,
-    [string]$ProfilePlugins = ""
+    [string]$ProfilePlugins = "",
+    # SimHook 本地仿真构建：把 simhook\ 里的测试钩子（PetTestHook 等）编进 DSPMiaoToolbox-sim.dll，
+    # 仅供仿真器 invoke 验证（harness PetCubeInfo/PetCubeShot 多角度截图），不打包 zip、不上架 Thunderstore
+    [switch]$SimHook
 )
 
 $ErrorActionPreference = "Stop"
@@ -87,7 +90,10 @@ $refNames = @(
     'UnityEngine.InputLegacyModule.dll', 'UnityEngine.InputModule.dll',
     'UnityEngine.TextRenderingModule.dll', 'UnityEngine.PhysicsModule.dll',
     'UnityEngine.UI.dll',
-    'UnityEngine.UIModule.dll'
+    'UnityEngine.UIModule.dll',
+    'UnityEngine.AnimationModule.dll',
+    'UnityEngine.ScreenCaptureModule.dll'
+    'UnityEngine.ImageConversionModule.dll'
 )
 $refs = @()
 foreach ($n in $refNames) {
@@ -100,10 +106,17 @@ foreach ($n in @('BepInEx.dll', '0Harmony.dll', 'MonoMod.Utils.dll')) {
 }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$out = Join-Path $OutDir "DSPMiaoToolbox.dll"
+$outName = if ($SimHook) { "DSPMiaoToolbox-sim.dll" } else { "DSPMiaoToolbox.dll" }
+$out = Join-Path $OutDir $outName
 if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force }
 
 $sources = Get-ChildItem -LiteralPath (Join-Path $Root 'src') -Filter '*.cs' -Recurse | ForEach-Object { $_.FullName }
+if ($SimHook) {
+    $hookDir = Join-Path $Root 'simhook'
+    if (-not (Test-Path -LiteralPath $hookDir)) { throw "SimHook requested but simhook\ not found: $hookDir" }
+    $sources += Get-ChildItem -LiteralPath $hookDir -Filter '*.cs' -Recurse | ForEach-Object { $_.FullName }
+    Write-Host "SimHook : enabled (simhook\ included -> $outName, NOT packaged for Thunderstore)"
+}
 
 # ---- 版本号单一来源：manifest.json → 生成版本特性（UI 标题读程序集版本，永远与发布号同步）----
 # 注意：本脚本直接调 csc 而非 MSBuild，csproj 的 <Version> 不会生效，必须在这里生成。
@@ -122,6 +135,7 @@ Write-Host "Version : $verNo (from manifest.json -> AssemblyVersion.g.cs)"
 
 $argList = @("exec", $csc, "-nologo", "-noconfig", "-nostdlib+", "-target:library",
              "-optimize+", "-langversion:7.3", "-codepage:65001", "-out:$out")
+if ($SimHook) { $argList += "-define:SIMHOOK" }   # 仿真钩子字段/分支只在 sim DLL 里存在
 foreach ($r in $refs) { $argList += $r }
 $argList += $sources
 
@@ -129,10 +143,29 @@ $argList += $sources
 if ($LASTEXITCODE -ne 0) { throw "编译失败（exit $LASTEXITCODE）" }
 
 # ---- 打包 staging + zip（Thunderstore / r2modman 格式）----
+# SimHook 仿真构建跳过打包：sim DLL 绝不出现在发布 zip 里（Thunderstore 合规）
+if (-not $SimHook) {
 $manifestPath = Join-Path $Root "manifest.json"
 $manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $pluginName = $manifest.name
 $version = $manifest.version_number
+
+# ---- 乱码守门（2026-12-17 实锤：manifest description 被按 GBK 误转过一次，Thunderstore 页面直接
+#      显示 mojibake；README 带 BOM 也被 Thunderstore 拒收。打包前统一检查，命中即失败，杜绝重复上传）----
+$mojibakePattern = '[濡欏宸ュ叿绠娥鎶栭煶娴嬭瘯鈥锟]'
+foreach ($f in @('manifest.json', 'README.md')) {
+    $p = Join-Path $Root $f
+    if (-not (Test-Path -LiteralPath $p)) { continue }
+    $bytes = [System.IO.File]::ReadAllBytes($p)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        throw "$f 带 UTF-8 BOM，Thunderstore 会拒收——请先去 BOM 再打包"
+    }
+    $txt = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+    if ($txt -match $mojibakePattern) {
+        throw "$f 疑似中文乱码（命中 mojibake 特征字），请检查编码后再打包"
+    }
+}
+Write-Host "乱码守门：manifest.json / README.md 编码 OK"
 
 $staging = Join-Path $OutDir "staging"
 # staging 必须干净：残留的旧文件（例如上一版 dll）会被一起打进 zip
@@ -188,6 +221,7 @@ foreach ($item in @('BepInEx', 'manifest.json', 'README.md', 'icon.png', 'LICENS
 }
 $archive.Dispose()
 $zipStream.Dispose()
+} # end if (-not $SimHook)
 
 # ---- 可选：部署到 r2modman profile，方便直接进游戏测试 ----
 # 4.2.33 实锤：用户实际游戏 = E:\SteamLibrary 直接 Steam 装的原版游戏 + BepInEx（junction 自 profiles\lianji）。
@@ -196,14 +230,17 @@ $zipStream.Dispose()
 if ($Deploy) {
     if (-not $ProfilePlugins) {
         $r2 = Join-Path $env:APPDATA 'r2modmanPlus-local\DysonSphereProgram\profiles'
-        $ProfilePlugins = Join-Path (Join-Path $r2 'lianji') 'BepInEx\plugins\miaomiaodouyin-DSPMiaoToolbox\DSPMiaoToolbox'
+        $ProfilePlugins = Join-Path (Join-Path $r2 'lianji') 'BepInEx\plugins\Unknown-DSPMiaoToolbox\DSPMiaoToolbox'
     }
     New-Item -ItemType Directory -Force -Path $ProfilePlugins | Out-Null
-    Copy-Item $out $ProfilePlugins -Force
+    # 统一部署文件名 DSPMiaoToolbox.dll（sim 构建的 DSPMiaoToolbox-sim.dll 也要改名，插件按目录内 dll 名加载）
+    Copy-Item $out (Join-Path $ProfilePlugins 'DSPMiaoToolbox.dll') -Force
     Write-Host "已部署到：$ProfilePlugins"
 }
 
 Write-Host ""
 Write-Host "已生成：$out"
-Write-Host "已打包：$zip"
-Get-Item $out, $zip | Select-Object Name, Length, LastWriteTime
+if (-not $SimHook) { Write-Host "已打包：$zip" }
+$outItems = @((Get-Item $out))
+if ((-not $SimHook) -and (Test-Path -LiteralPath $zip)) { $outItems += (Get-Item $zip) }
+$outItems

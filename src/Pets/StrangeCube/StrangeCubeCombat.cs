@@ -59,9 +59,6 @@ namespace DSPBlueprintOffset
         internal static int HatredAdds;       // 实际入表的攻击事件数
         internal static int FireGroundShots;  // 地面等离子弹发射计数（诊断：路径确认）
         internal static int FireSpaceShots;   // 太空弹发射计数（诊断：路径确认）
-        internal static int MaxCursor;        // 诊断：fighterPlasmas.cursor 峰值（每帧采样）
-        internal static int MinLife;          // 诊断：我方等离子弹出现过的最小 life
-        internal static int LastLife;         // 诊断：最近一帧存活我方弹的 life（-1=无）
 
         private struct Tgt
         {

@@ -10,7 +10,8 @@
 //      无人机（owner=墓碑下标 K）。CubeDronePatch 的 UpdateDrones Postfix 用原版 DroneComponent.InternalUpdate
 //      驱动飞行/建造/返航，到达后由原版 ExecuteBuildTasks 真实建成；魔方与机甲的建设无人机互不占用、
 //      互不屏蔽，且不修改 player.position / mecha.buildArea / 机甲无人机。
-//      并发上限 = min(cfg「建设无人机上限」, 机甲建设无人机科技数 constructionModule.droneCount)。
+//      并发数跟随机甲建设无人机科技（constructionModule.droneCount）；cfg「建设无人机上限」
+//      仅在设为 1~256 时作为上限（0 = 不限，纯跟随科技，v4.8.8 起默认）。
 //   ③ 无人机起飞点与返航点 = 方块当前位置（墓碑 baseEjectPos 每帧更新），所以无人机从方块身体飞出、
 //      建完一串后飞回方块身边回收；换厂/销毁/读档/航行时由本类与 CubeDronePatch 安全回收。
 //   ④ 当前目标建完 → 下一次扫描选下一个最近绿色虚影，继续飞过去建造，循环往复；
@@ -43,8 +44,9 @@ namespace DSPBlueprintOffset
 
         private static int CfgCapNow()
         {
-            int raw = TestCfgCap >= 1 ? TestCfgCap : (_buildDrones != null ? _buildDrones.Value : 12);
-            return Mathf.Clamp(raw, 1, 256);
+            // 0 = 不限（纯跟随科技）；1~256 = 上限。测试钩子 >=0 时覆盖。
+            int raw = TestCfgCap >= 0 ? TestCfgCap : (_buildDrones != null ? _buildDrones.Value : 0);
+            return Mathf.Clamp(raw, 0, 256);
         }
 
         // ---- 诊断状态 ----
@@ -58,7 +60,6 @@ namespace DSPBlueprintOffset
         internal static int CubeActive;          // 当前在飞魔方无人机数
         internal static int CubeOwnerId;         // 墓碑在 constructionModules 池中的下标（0=未注册）
         internal static int OrigDroneCount = -1; // 兼容旧诊断字段（恒 -1）
-        internal static bool DroneBoosted;       // 兼容旧诊断字段（恒 false）
         internal static long MineItems;          // 协助采矿累计产出（件）
         internal static int MineVeinId;          // 最近协助的矿脉 id（0=未协助）
         internal static int MineItemId;          // 最近协助产出的物品 id
@@ -72,7 +73,7 @@ namespace DSPBlueprintOffset
         internal static Vector3 BuildTargetPos;  // 最近目标虚影位置（星球本地，米）；目标失联时留作悬停点
         internal static string BuildDbg = "";    // 建造扫描调试
         internal static bool TestSuppressVanilla; // 测试开关：协助期屏蔽 vanilla 机甲派无人机（仿真隔离用）
-        internal static int TestCfgCap = -1;      // 测试钩子：>=1 时临时覆盖 cfg「建设无人机上限」（不写 cfg 文件）
+        internal static int TestCfgCap = -1;      // 测试钩子：>=0 时临时覆盖 cfg「建设无人机上限」（不写 cfg 文件）
 
         private ConstructionModuleComponent _cubeCm;      // 魔方不入池模块实例（id=墓碑下标 K，仅用于 CreateDrone 派发）
         private ConstructionModuleComponent _tombstone;   // 池内墓碑占位（id=-1，buffer[K] 占位防越界；vanilla 安全跳过）
@@ -176,7 +177,9 @@ namespace DSPBlueprintOffset
         public static void Init(ConfigFile cfg)
         {
             _buildOn = cfg.Bind("奇异方块/StrangeCube", "协助建设", true, "有绿色可建造虚影时，方块每2秒扫描全星球、自己飞到虚影旁2m悬停，从身体放出建设无人机按原版规则协助建造（数量跟随建设无人机科技，受「建设无人机上限」限制）；全部建完后飞回机甲。");
-            _buildDrones = cfg.Bind("奇异方块/StrangeCube", "建设无人机上限", 12, "魔方独立建设无人机数量上限（1~256）：实际并发数 = min(本项, 机甲建设无人机科技数 constructionModule.droneCount)；与机甲的建设无人机完全独立、互不占用。");
+            // v4.8.8：默认 0 = 纯跟随科技（旧行为默认 12 会把高科技玩家压回 12，判为 bug）。
+            // 键名换为「建设无人机上限V2」：老配置文件里已保存的 12 不会残留在新键上。
+            _buildDrones = cfg.Bind("奇异方块/StrangeCube", "建设无人机上限V2", 0, "魔方独立建设无人机数量：0 = 完全跟随机甲建设无人机科技（推荐）；1~256 = 额外设上限（并发 = min(本项, 科技数)）。与机甲的建设无人机完全独立、互不占用。");
             _mineOn = cfg.Bind("奇异方块/StrangeCube", "协助采矿", true, "机甲手动采集矿脉时，方块一起采集当前矿脉，产出直接进机甲背包并弹气泡。");
             _mineRate = cfg.Bind("奇异方块/StrangeCube", "协助采矿倍率", 1f, "协助采矿速率倍率（1 = 与机甲手采同速，0~5）。");
             CubeDronePatch.Apply();   // 独立魔方无人机驱动（UpdateDrones Postfix/守卫）+ 读档清理（Import Postfix）
@@ -259,7 +262,7 @@ namespace DSPBlueprintOffset
             MaybeStartScan(factory, cubeLocal, player);
             int remaining = _cacheRem;
 
-            // 需求3：建设无人机数量跟随科技（机甲 constructionModule.droneCount），cfg 上限仅作上限
+            // 需求3：建设无人机数量跟随科技（机甲 constructionModule.droneCount），cfg 上限仅作上限（0=不限）
             int tech = 0;
             try { tech = mecha.constructionModule != null ? Mathf.Clamp(mecha.constructionModule.droneCount, 0, 256) : 0; }
             catch (Exception) { tech = 0; }
@@ -267,7 +270,7 @@ namespace DSPBlueprintOffset
             DroneTech = tech;
             bool sailingNow = false;
             try { sailingNow = player.sailing; } catch (Exception) { sailingNow = false; }
-            DroneCount = Mathf.Clamp(Mathf.Min(tech, cfgCap), 0, 256);
+            DroneCount = cfgCap > 0 ? Mathf.Clamp(Mathf.Min(tech, cfgCap), 0, 256) : Mathf.Clamp(tech, 0, 256);
 
             bool active = _buildOn.Value && remaining > 0 && !sailingNow;
             if (active)
@@ -458,12 +461,12 @@ namespace DSPBlueprintOffset
             float dist = Mathf.Sqrt(Mathf.Max(0f, diff.sqrMagnitude - radial * radial));
             if (dist > 4.0f) return;   // 悬停点为虚影旁 2m（切平面距离）
 
-            // 需求3：并发上限跟随科技（机甲 constructionModule.droneCount），cfg 仅作上限
+            // 需求3：并发数跟随科技（机甲 constructionModule.droneCount），cfg 仅作上限（0=不限）
             int tech = 0;
             try { tech = player.mecha != null && player.mecha.constructionModule != null ? player.mecha.constructionModule.droneCount : 0; }
             catch (Exception) { tech = 0; }
             int cfgCap = CfgCapNow();
-            int cap = Mathf.Clamp(Mathf.Min(tech, cfgCap), 0, 256);
+            int cap = cfgCap > 0 ? Mathf.Clamp(Mathf.Min(tech, cfgCap), 0, 256) : Mathf.Clamp(tech, 0, 256);
             if (cap <= 0) return;
             try { if (player.sailing) return; } catch (Exception) { }
 
@@ -730,7 +733,7 @@ namespace DSPBlueprintOffset
                 + ",\"cubeRecycle\":" + CubeDroneCore.RecycleFrames
                 + ",\"cubeErr\":\"" + (CubeDroneCore.LastError ?? "").Replace("\"", "'")
                 + "\",\"droneOrig\":" + OrigDroneCount
-                + ",\"boosted\":" + (DroneBoosted ? "true" : "false")
+                + ",\"boosted\":false"
                 + ",\"tgt\":" + BuildTargetId
                 + ",\"tgtProto\":" + BuildTargetProtoId
                 + ",\"scanN\":" + CubeGhostScan.ScansDone
