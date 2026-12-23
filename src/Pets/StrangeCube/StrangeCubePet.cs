@@ -91,6 +91,11 @@ namespace DSPBlueprintOffset
 
         internal GameObject _visual;       // 可见体容器（旋转变换/缩放/挂原版 prefab 实例或程序化方块）
         internal bool UsingPrefab;
+        // ---- 自定义模型钩子（CustomMecha 等外部宠物注入）：工厂返回 "ok" 即整段接管模型表现，
+        // 接管后跳过自转/摇摆/变色/啄击缩放（机甲模型自带动画，状态色/自转只适用于方块贴图）。
+        // （自定义模型注入钩子已随仿真脚手架移除，2026-12-23 正式版合规清理）
+        internal bool CustomActive;                              // 本实例当前由自定义模型接管
+        internal Vector3 VisFlatVel { get; private set; }        // 接管期间每帧更新的星球切平面速度
         internal CubeState _state = CubeState.Hover;
         internal float _stateT;
         internal float _stateDur = 2.5f;
@@ -609,6 +614,15 @@ namespace DSPBlueprintOffset
             }
             _tiltX = Mathf.Lerp(_tiltX, wobX, 1f - Mathf.Exp(-8f * dt));
             _tiltZ = Mathf.Lerp(_tiltZ, wobZ, 1f - Mathf.Exp(-8f * dt));
+
+            // ---- 自定义模型接管：位置层照旧（悬浮/轨道/跟随全复用），表现层交给 Tick 钩子 ----
+            if (CustomActive)
+            {
+                Vector3 cvel = (_curPos - prevPos) / Mathf.Max(1e-4f, dt);
+                Vector3 cflat = cvel - up * Vector3.Dot(cvel, up);
+                VisFlatVel = cflat;
+                return;
+            }
 
             Quaternion baseRot = Quaternion.LookRotation(fwd, up);
             Quaternion q = baseRot * Quaternion.Euler(_tiltX, _spinYaw, _tiltZ);
@@ -1200,6 +1214,7 @@ namespace DSPBlueprintOffset
 
         private void OnDestroy()
         {
+            CustomActive = false;
             if (_visual != null) UnityEngine.Object.Destroy(_visual);
             if (_bubbleRoot != null) UnityEngine.Object.Destroy(_bubbleRoot.gameObject);
             _tintMats = null; _liveTex = null; _emisTex = null; _baseTex = null; _coreMat = null;

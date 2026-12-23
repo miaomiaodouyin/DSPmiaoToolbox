@@ -29,6 +29,14 @@
 
 ---
 
+### 最近更新
+
+- **宠物系统**：工具箱新增「宠物」页签——机甲猫跟随机甲，奇异方块宠物协助采矿并反击黑雾（详见功能 30）。
+- **戴森球设置**：计算器页签新增「建设进度」内容，可在戴森球设置里查看建设进度相关数据。
+- **修复**：蓝图线性变换后分拣器（爪子）整批丢失的问题——跨距非法的爪子现在会自动修正端点而不是被删除。
+
+---
+
 ### 所有功能
 
 1. 传送带间距（F9 开关）
@@ -488,6 +496,8 @@ All feature toggles and hotkeys live in the in-game "Miao Blueprint Toolbox" win
 ### Recent updates
 
 - New pet system: a "Pets" tab in the toolbox window — a mecha cat that follows your mecha and a strange cube pet that assists mining and fights back against the dark fog; purely client-side. See feature 30 for details.
+- Dyson sphere settings calculator: added a "construction progress" section to the Dyson sphere settings tab.
+- Fixed: inserters (sorters) disappearing in bulk after a blueprint linear transform — sorters with an invalid span now get their endpoints repaired instead of being removed.
 
 ---
 

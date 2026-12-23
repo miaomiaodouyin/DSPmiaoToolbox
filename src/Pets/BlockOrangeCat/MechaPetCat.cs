@@ -133,7 +133,7 @@ namespace DSPBlueprintOffset
         internal float CfgBack    { get { return _backOff != null ? _backOff.Value : 2.2f; } }
         internal float CfgTeleport{ get { return _teleportDist != null ? _teleportDist.Value : 20f; } }
         internal float CfgFancy   { get { return _fancyRate != null ? _fancyRate.Value : 1f; } }
-        internal static System.Action<string> OnStateShot;  // 测试钩子注入（截图回调）
+#if SIMHOOK
         internal static float FlyDemoUntil;                 // 测试钩子：机甲强制低空飞行截止时间
         internal static Vector3 FlyDemoBase;                // 测试钩子：机甲原地基点
         internal static float WalkDemoUntil;                // 测试钩子：模拟机甲行走截止时间
@@ -141,6 +141,7 @@ namespace DSPBlueprintOffset
         internal static int WalkDir;                        // 测试钩子：行走方向 0前 1后 2左 3右 4升 5降
         internal static float WalkDemoBaseR;                // 测试钩子：升降起始半径（绝对高度，防重力拉回）
         internal static float WalkDemoT0;                   // 测试钩子：升降起始时间
+#endif
         internal static Vector3 DbgFollow;                  // 测试诊断：当前 follow 目标点
         internal static Vector3 DbgCur;                     // 测试诊断：当前 _curPos
         internal static float DbgSpeed;                     // 测试诊断：本帧测得机甲速度（星球本地系）
@@ -201,14 +202,16 @@ namespace DSPBlueprintOffset
             _t += Time.deltaTime;
             _stateT += Time.deltaTime;
             DbgDt = Time.deltaTime; DbgFrame++;
+            Vector3 mpos = player.position;
+            Transform mtr = player.transform;
+
+#if SIMHOOK
             // 测试钩子：强制机甲 6m 低空（只动 transform，到期自然落地）
             if (FlyDemoUntil > Time.time && FlyDemoBase.magnitude > 1f)
             {
                 float r = FlyDemoBase.magnitude;
                 player.transform.position = FlyDemoBase * (1f + 6f / r);
             }
-            Vector3 mpos = player.position;
-            Transform mtr = player.transform;
 
             // 测试钩子：模拟机甲六向移动（前/后/左/右/升/降，复现「机甲移动猫跟不跟」场景）
             if (WalkDemoUntil > Time.time && WalkDemoSpeed > 0.1f)
@@ -241,6 +244,7 @@ namespace DSPBlueprintOffset
                     mpos = player.transform.position;
                 }
             }
+#endif
 
             // v8 关键修复：速度按「星球本地坐标系」衡量。旧算法用世界坐标差——星球自转/公转
             // 让站定的机甲世界坐标恒动（表面线速度 >0.4 m/s），空闲花活永远被打断，猫只会僵站。

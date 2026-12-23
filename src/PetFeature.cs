@@ -125,6 +125,9 @@ namespace DSPBlueprintOffset
         internal const int TabIndex = 5;          // 页签 5：宠物（0 偏移/1 戴森球/2 快捷键/3 农场/4 航路/5 宠物）
         private const float X = 8f;
         private const float W = 464f;             // 页面内容宽（窗口 480 - 两侧 8）
+        /// <summary>页面内容横向几何（供宠物包内嵌小组件对齐，如自定义机甲的皮肤选择行）。</summary>
+        internal static float ContentX { get { return X; } }
+        internal static float ContentW { get { return W; } }
         private const float RowH = 52f, RowGap = 6f;
         private const float SlotH = 44f, SlotGap = 0f;
         private const int ReservedSlots = 40;     // 预留空位数（含 1 条说明行）

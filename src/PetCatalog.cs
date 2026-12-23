@@ -167,6 +167,13 @@ namespace DSPBlueprintOffset
             LastError = "ok";
         }
 
+        /// <summary>强制重载当前宠物（同 id 选择会早退，故模型文件变更等需要重建时走这里）。</summary>
+        internal static void ReloadActive()
+        {
+            if (string.IsNullOrEmpty(_activeId) && _entries.Count == 0) return;
+            Apply(CurrentId);
+        }
+
         /// <summary>按 id 重新加载宠物：先销毁当前宠物对象（卸载它的行为/模型），再创建选中宠物的对象。</summary>
         private static void Apply(string id)
         {

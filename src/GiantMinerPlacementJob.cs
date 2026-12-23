@@ -1934,7 +1934,6 @@ internal sealed class GiantMinerPlacementJob
         var compOf = new Dictionary<int, int>();      // entityId → 分量号
         var compNodes = new List<List<Vector3>>();    // 分量 → 节点位置
         var netToComp = new Dictionary<int, int>();
-        int isoComp = -1;
         for (int i = 1; i < ps.nodeCursor && i < ps.nodePool.Length; i++)
         {
             var nd = ps.nodePool[i];
